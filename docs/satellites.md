@@ -8,14 +8,19 @@ repository.
 
 - The local API's `WIFI_FH_DFS` setter (`MobAppOperation.php`) maps `true`/`false`
   to `2`/`0` and writes `Device.WiFi.Radio.N.X_ARRIS_COM.DFS` on the **receiving
-  unit's own radios only**. `getDfsWiFiIndicies()` is not defined in this build,
-  so only radio 2 (5 GHz fronthaul) is changed.
+  unit's own radios only**, where N is the 5 GHz fronthaul radio
+  (`getDfsWiFiIndicies()`, or the `CMN_WIFI_RADIO_5G` fallback on non-mAX builds).
+- **W30/W31 ("max2018") radio indices** (`LcaConfig.php`): radio **1** is the
+  5 GHz backhaul (`MAX_WIFI_RADIO_BH`), radio **2** is 2.4 GHz
+  (`MAX_WIFI_RADIO_24G`), radio **3** is the 5 GHz fronthaul (`MAX_WIFI_RADIO_5G`,
+  and `MAX_WIFI_DFS_5G`). TR-181 `Device.WiFi.Radio.{i}` uses the same index. The
+  fronthaul DFS toggle therefore acts on radio 3, not radio 2.
 - Satellites don't run the port-50011 management API. `lighttpd.sh` starts
   `lca_lighttpd.conf` (port 50011) only in main-AP or onboarding mode. In extender
   mode, `hne_lighttpd.conf` serves a single CGI, `/hne_config.htm`, on ports
   8444 (HTTP) and 8445/8446 (HTTPS).
 - The main router's mesh controller (`libhnc`) pushes channel, bandwidth and
-  auto-channel settings to satellites, plus `WlAcsDfs` on radio 3 (the backhaul),
+  auto-channel settings to satellites, plus the backhaul radio's `WlAcsDfs`,
   but never the fronthaul DFS flag. Broadcom's `wbd_master`/`wbd_slave` share DFS
   channel lists for radar handling, not the on/off setting.
 
@@ -74,10 +79,14 @@ The satellite's `hne_cgi` handles `/hne_config.htm`:
 
 The app (`MeshAgentProtocol`, `MeshAgent`) admits only:
 
-- Reads: `Device.DeviceInfo.SerialNumber`, `Device.WiFi.Radio.2.X_ARRIS_COM.DFS`,
-  `.Channel`, `.OperatingChannelBandwidth`, `.AutoChannelEnable`.
-- One write: `Device.WiFi.Radio.2.X_ARRIS_COM.DFS` = `0` (off) or `2` (on), the
-  same values the main router's own setter uses.
+- Reads: `Device.DeviceInfo.SerialNumber`, and for each of radios 1 (backhaul),
+  2 (2.4 GHz) and 3 (5 GHz fronthaul): `.OperatingFrequencyBand`, `.Channel`,
+  `.OperatingChannelBandwidth`, `.X_ARRIS_COM.DFS`, `.AutoChannelEnable`. Each is
+  labelled by role so the 5 GHz backhaul (which carries the link rate) is not
+  confused with the 2.4 GHz radio. (An earlier build read only radio 2 and
+  mislabelled the 2.4 GHz radio's 40 MHz as 5 GHz.)
+- One write: `Device.WiFi.Radio.3.X_ARRIS_COM.DFS` = `0` (off) or `2` (on) — the
+  5 GHz fronthaul radio, the same radio and values the main router's own setter uses.
 
 Order: forwarded serial check through the main router → connect to the agent and
 lock the first certificate key for that connection → read the serial over it and

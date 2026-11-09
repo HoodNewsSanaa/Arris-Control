@@ -61,7 +61,14 @@ internal static class SatelliteSelfTests
                 if(!Ignore)DfsValue=body.Contains(">0<")?"0":"2";
                 return Task.FromResult(Encoding.ASCII.GetBytes("<?xml version=\"1.0\" encoding=\"US-ASCII\"?><X_ARRIS_COM><tr181i2></tr181i2></X_ARRIS_COM>"));
             }
-            var xml=$"<?xml version=\"1.0\" encoding=\"US-ASCII\"?>\n<X_ARRIS_COM>\n<tr181i2>\n<{MeshAgentProtocol.Serial}>{Serial}</{MeshAgentProtocol.Serial}>\n<{MeshAgentProtocol.Dfs}>{DfsValue}</{MeshAgentProtocol.Dfs}>\n<{MeshAgentProtocol.Channel}>{(DfsValue=="0"?"36":"100")}</{MeshAgentProtocol.Channel}>\n<{MeshAgentProtocol.Bandwidth}>{(DfsValue=="0"?"80MHz":"160MHz")}</{MeshAgentProtocol.Bandwidth}>\n<{MeshAgentProtocol.AutoChannel}>true</{MeshAgentProtocol.AutoChannel}>\n</tr181i2>\n</X_ARRIS_COM>";
+            // Fronthaul (radio 3) carries the DFS toggle; backhaul (radio 1) is wider; 2.4 GHz (radio 2) is the old mis-read radio.
+            int fh=MeshAgentProtocol.FrontHaul5Radio,bh=MeshAgentProtocol.BackhaulRadio,g2=MeshAgentProtocol.Band24Radio;
+            string El(string n,string v)=>$"<{n}>{v}</{n}>";
+            var xml="<?xml version=\"1.0\" encoding=\"US-ASCII\"?><X_ARRIS_COM><tr181i2>"+El(MeshAgentProtocol.Serial,Serial)
+                +El(MeshAgentProtocol.Band(fh),"5GHz")+El(MeshAgentProtocol.Channel(fh),DfsValue=="0"?"36":"100")+El(MeshAgentProtocol.Bandwidth(fh),DfsValue=="0"?"80MHz":"160MHz")+El(MeshAgentProtocol.Dfs(fh),DfsValue)+El(MeshAgentProtocol.AutoChannel(fh),"true")
+                +El(MeshAgentProtocol.Band(bh),"5GHz")+El(MeshAgentProtocol.Channel(bh),"149")+El(MeshAgentProtocol.Bandwidth(bh),"160MHz")+El(MeshAgentProtocol.Dfs(bh),"0")+El(MeshAgentProtocol.AutoChannel(bh),"true")
+                +El(MeshAgentProtocol.Band(g2),"2.4GHz")+El(MeshAgentProtocol.Channel(g2),"6")+El(MeshAgentProtocol.Bandwidth(g2),"40MHz")+El(MeshAgentProtocol.Dfs(g2),"0")+El(MeshAgentProtocol.AutoChannel(g2),"true")
+                +"</tr181i2></X_ARRIS_COM>";
             return Task.FromResult(Encoding.ASCII.GetBytes(xml));
         }
         public void Dispose(){}
@@ -126,7 +133,9 @@ internal static class SatelliteSelfTests
         }
 
         // Mesh agent DFS: exact XML, identity over the agent itself, one PUT, read-back.
-        Check(MeshAgentProtocol.DfsBody(false)=="<?xml version=\"1.0\" encoding=\"US-ASCII\"?><X_ARRIS_COM><tr181i2><Device.WiFi.Radio.2.X_ARRIS_COM.DFS>0</Device.WiFi.Radio.2.X_ARRIS_COM.DFS></tr181i2></X_ARRIS_COM>","DFS off body changed.");
+        // DFS writes must target the 5 GHz fronthaul radio (3 on W30/W31), not 2.4 GHz (radio 2).
+        Check(MeshAgentProtocol.FrontHaul5Radio==3 && MeshAgentProtocol.Band24Radio==2 && MeshAgentProtocol.BackhaulRadio==1,"W30/W31 radio indices changed.");
+        Check(MeshAgentProtocol.DfsBody(false)=="<?xml version=\"1.0\" encoding=\"US-ASCII\"?><X_ARRIS_COM><tr181i2><Device.WiFi.Radio.3.X_ARRIS_COM.DFS>0</Device.WiFi.Radio.3.X_ARRIS_COM.DFS></tr181i2></X_ARRIS_COM>","DFS off body did not target the 5 GHz fronthaul radio.");
         Check(MeshAgentProtocol.DfsBody(true).Contains(">2<"),"DFS on did not use the stock value 2.");
         Refuses(()=>MeshAgentProtocol.ReadBody(["Device.Users.User.1.Password"]),"A mesh read outside the allowlist was built.");
         Refuses(()=>MeshAgentProtocol.Parse(Encoding.ASCII.GetBytes("<!DOCTYPE x [<!ENTITY a \"b\">]><X_ARRIS_COM><tr181i2/></X_ARRIS_COM>"),MeshAgentProtocol.ReadParams),"A DTD was parsed.");
@@ -137,7 +146,10 @@ internal static class SatelliteSelfTests
         using(var client=new RouterClient(record,new ForwardingWire()))
         {
             var radio=await client.ReadSatelliteRadioAsync(Target,agent);
-            Check(radio.Dfs==true && radio.Bandwidth=="160MHz","Satellite radio read failed.");
+            // Fronthaul DFS on, fronthaul 160 MHz, and the backhaul reported separately (not conflated with 2.4 GHz).
+            Check(radio.Dfs==true && radio.FrontHaul5.Bandwidth=="160MHz" && radio.FrontHaul5.Channel=="100","Satellite fronthaul read failed.");
+            Check(radio.Backhaul.Bandwidth=="160MHz" && radio.Backhaul.Channel=="149" && radio.Band24.Bandwidth=="40MHz","Backhaul/2.4 GHz radios not reported distinctly.");
+            Check(radio.Summary.StartsWith("5 GHz fronthaul",StringComparison.Ordinal) && radio.Summary.Contains("5 GHz backhaul"),"Satellite radio summary did not label radios by role.");
             var message=await client.SetSatelliteDfsAsync(Target,false,agent);
             Check(agent.Puts==1 && agent.DfsValue=="0" && message.StartsWith("Satellite DFS off verified",StringComparison.Ordinal),"Satellite DFS off was not one verified write: "+message);
             var again=await client.SetSatelliteDfsAsync(Target,false,agent);

@@ -75,16 +75,17 @@ public sealed partial class MainActivity
         var card = Card("DFS channels · experimental", "Not available through the official API",
             chipText: "Experimental", chipColor: Palette.Muted);
         card.AddView(Label("Your main router doesn't pass its DFS setting on to satellites, and the official app can't change it here either. This talks directly to the satellite's mesh agent, the channel the main router uses internally. It hasn't been tested on real hardware, and the satellite may refuse requests that don't come from the main router.", 13));
-        var state = Label("Satellite radio not read yet.", 14);
+        card.AddView(Label("DFS is changed only on the 5 GHz fronthaul (client) radio, the same radio the main router's DFS toggle controls. The 5 GHz backhaul radio — the one whose link rate shows in the mesh — is listed for reference but not changed here.", 12, color: Palette.Muted));
+        var state = Label("Satellite radios not read yet.", 14);
         card.AddView(state);
-        Action(card, "Read satellite 5 GHz radio", async () =>
+        Action(card, "Read satellite radios", async () =>
         {
-            status.Text = "Reading the satellite's radio through its mesh agent…";
+            status.Text = "Reading the satellite's radios through its mesh agent…";
             var radio = await Task.Run(() => client!.ReadSatelliteRadioAsync(target, null, lifetime.Token), lifetime.Token);
-            state.Text = radio.Summary; status.Text = "Satellite radio read.";
+            state.Text = radio.Summary; status.Text = "Satellite radios read.";
         });
-        Action(card, "Turn DFS OFF on this satellite", () => SetSatelliteDfs(target, false, state), Tone.Primary);
-        Action(card, "Turn DFS ON on this satellite", () => SetSatelliteDfs(target, true, state));
+        Action(card, "Turn fronthaul DFS OFF on this satellite", () => SetSatelliteDfs(target, false, state), Tone.Primary);
+        Action(card, "Turn fronthaul DFS ON on this satellite", () => SetSatelliteDfs(target, true, state));
     }
 
     async Task SetSatelliteDfs(SatelliteTarget target, bool enable, TextView state)

@@ -86,10 +86,18 @@ internal static class SatelliteForwarding
     }
 }
 
-internal sealed record SatelliteRadio(string Serial,bool? Dfs,string DfsRaw,string Channel,string Bandwidth,string AutoChannel)
+internal sealed record RadioInfo(string Role,string Band,string Channel,string Bandwidth,bool? Dfs,string DfsRaw,string AutoChannel)
 {
-    public string Summary=>$"DFS {(Dfs is null?"unknown ("+(DfsRaw.Length>0?DfsRaw:"not reported")+")":Dfs.Value?"on":"off")} · 5 GHz channel {Or(Channel)} · width {Or(Bandwidth)}";
     static string Or(string v)=>v.Length>0?v:"not reported";
+    public string Line=>Role+(Band.Length>0?" ("+Band+")":"")+": channel "+Or(Channel)+" · width "+Or(Bandwidth)
+        +(Role.Contains("5 GHz",StringComparison.Ordinal)?" · DFS "+(Dfs is null?"unknown"+(DfsRaw.Length>0?" ("+DfsRaw+")":""):Dfs.Value?"on":"off"):"");
+}
+/// <summary>The three W30/W31 radios. Fronthaul5 is the client 5 GHz radio the DFS toggle acts on;
+/// Backhaul is the dedicated 5 GHz mesh radio that carries the satellite's link rate.</summary>
+internal sealed record SatelliteRadio(string Serial,RadioInfo Backhaul,RadioInfo Band24,RadioInfo FrontHaul5)
+{
+    public bool? Dfs=>FrontHaul5.Dfs;
+    public string Summary=>string.Join("\n",new[]{FrontHaul5,Backhaul,Band24}.Select(r=>r.Line));
 }
 
 /// <summary>
@@ -97,18 +105,26 @@ internal sealed record SatelliteRadio(string Serial,bool? Dfs,string DfsRaw,stri
 /// main node's controller and forwarding library (libarris_hnereq) use: HTTPS POST /hne_config.htm reads
 /// and PUT writes TR-181 values in an &lt;X_ARRIS_COM&gt;&lt;tr181i2&gt; document. The main node never pushes the
 /// fronthaul DFS flag to satellites, so this sets the same parameter the main node's own DFS setter uses.
-/// Allowlisted to a few identity/radio reads and one DFS write. Not an official app path.
+/// Allowlisted to identity/radio reads and one fronthaul DFS write. Not an official app path.
 /// </summary>
 internal static class MeshAgentProtocol
 {
     public const int Port=8445;
     public const string Path="/hne_config.htm";
+    // W30/W31 ("max2018") TR-181 radio indices: radio 1 is the 5 GHz backhaul, radio 2 is 2.4 GHz,
+    // radio 3 is the 5 GHz fronthaul (client). DFS/channel/width differ per radio, so the index matters:
+    // reading radio 2 here previously reported the 2.4 GHz radio's 40 MHz as if it were 5 GHz.
+    public const int BackhaulRadio=1,Band24Radio=2,FrontHaul5Radio=3;
     public const string Serial="Device.DeviceInfo.SerialNumber";
-    public const string Dfs="Device.WiFi.Radio.2.X_ARRIS_COM.DFS";
-    public const string Channel="Device.WiFi.Radio.2.Channel";
-    public const string Bandwidth="Device.WiFi.Radio.2.OperatingChannelBandwidth";
-    public const string AutoChannel="Device.WiFi.Radio.2.AutoChannelEnable";
-    public static readonly string[] ReadParams=[Serial,Dfs,Channel,Bandwidth,AutoChannel];
+    static string P(int radio,string leaf)=>"Device.WiFi.Radio."+radio+"."+leaf;
+    public static string Dfs(int radio)=>P(radio,"X_ARRIS_COM.DFS");
+    public static string Band(int radio)=>P(radio,"OperatingFrequencyBand");
+    public static string Channel(int radio)=>P(radio,"Channel");
+    public static string Bandwidth(int radio)=>P(radio,"OperatingChannelBandwidth");
+    public static string AutoChannel(int radio)=>P(radio,"AutoChannelEnable");
+    public static readonly int[] Radios=[BackhaulRadio,Band24Radio,FrontHaul5Radio];
+    public static readonly string[] ReadParams=
+        new[]{Serial}.Concat(Radios.SelectMany(r=>new[]{Band(r),Channel(r),Bandwidth(r),Dfs(r),AutoChannel(r)})).ToArray();
     const int MaxResponse=64*1024;
 
     /// <summary>Stock DFS setter values: on=2 (DFS re-entry), off=0.</summary>
@@ -133,7 +149,8 @@ internal static class MeshAgentProtocol
         if(list.Length==0 || list.Any(n=>!ReadParams.Contains(n)))throw new RouterException("Mesh read is outside the satellite allowlist.");
         return Body(list.Select(n=>new KeyValuePair<string,string>(n,"")));
     }
-    public static string DfsBody(bool enable)=>Body([new(Dfs,DfsValue(enable))]);
+    // DFS is written only to the 5 GHz fronthaul radio, matching the main node's WIFI_FH_DFS setter.
+    public static string DfsBody(bool enable)=>Body([new(Dfs(FrontHaul5Radio),DfsValue(enable))]);
 
     public static Dictionary<string,string> Parse(byte[] body,IReadOnlyCollection<string> expected)
     {
@@ -210,9 +227,14 @@ internal static class MeshAgent
         if(serial!=target.Serial)throw new RouterException(serial.Length==0
             ? "The satellite mesh agent did not report its serial. Nothing was changed."
             : "The device at "+target.Address+" reports a different serial than the mesh map. Nothing was changed.");
-        var dfs=values.GetValueOrDefault(MeshAgentProtocol.Dfs,"");
-        return new(serial,MeshAgentProtocol.DfsEnabled(dfs),dfs,values.GetValueOrDefault(MeshAgentProtocol.Channel,""),
-            values.GetValueOrDefault(MeshAgentProtocol.Bandwidth,""),values.GetValueOrDefault(MeshAgentProtocol.AutoChannel,""));
+        RadioInfo Read(int radio,string role)
+        {
+            var dfs=values.GetValueOrDefault(MeshAgentProtocol.Dfs(radio),"");
+            return new(role,values.GetValueOrDefault(MeshAgentProtocol.Band(radio),""),
+                values.GetValueOrDefault(MeshAgentProtocol.Channel(radio),""),values.GetValueOrDefault(MeshAgentProtocol.Bandwidth(radio),""),
+                MeshAgentProtocol.DfsEnabled(dfs),dfs,values.GetValueOrDefault(MeshAgentProtocol.AutoChannel(radio),""));
+        }
+        return new(serial,Read(MeshAgentProtocol.BackhaulRadio,"5 GHz backhaul"),Read(MeshAgentProtocol.Band24Radio,"2.4 GHz"),Read(MeshAgentProtocol.FrontHaul5Radio,"5 GHz fronthaul"));
     }
     /// <summary>Identity check, one PUT (never retried), then read-back over the same pinned connection.</summary>
     public static async Task<string> SetDfsAsync(IMeshAgentWire wire,SatelliteTarget target,bool enable,CancellationToken token)
