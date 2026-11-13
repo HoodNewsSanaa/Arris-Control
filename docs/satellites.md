@@ -126,7 +126,16 @@ candidate list, RSSI and channel-utilisation thresholds (`StaRSSILowThresh`,
 `ChanUtilHighThresh` — commented defaults in `hnc.cfg`), a don't-steer list,
 failed-steer backoff, and 802.11v BTM steer requests issued across all nodes.
 `HNC_CLIENT_STEERING_ALL` is **read-only** in the mobile API (`FrontendHandler`
-lists it as `get`), and band steering (`X_ARRIS_COM_BandSteeringEnable`) is a
-single whole-network value that the firmware reports as "Always 1 on Ax" (W30).
-So there is no per-node steering knob to expose, and a device that stays on
-2.4 GHz is a client/threshold behaviour the local API cannot reconfigure.
+lists it as `get`).
+
+Band steering itself **is** controllable: `WIFI_FH_BANDSTEERING` is a read-write
+toggle (`AD.WiFi.BandSteeringEnable` → `Device.WiFi.X_ARRIS_COM_BandSteeringEnable`,
+bool rw) that the app already exposes on the Wi-Fi page. It is a single
+whole-network value applied by the controller, not a per-node setting. (The
+`DEVICE_INFO.BAND_STEERING` field commented `Always 1 on Ax` is a separate
+read-only capability flag in the device-info dump, not this toggle.)
+
+So there is no *per-node* steering knob, but band steering on/off is available
+network-wide. A device that stays on 2.4 GHz with steering on is a
+client/threshold behaviour: the controller only steers below its RSSI threshold
+(`StaRSSILowThresh`, not exposed) and only if the client honours 802.11v BTM.
