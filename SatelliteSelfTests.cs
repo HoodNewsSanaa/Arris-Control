@@ -18,6 +18,7 @@ internal static class SatelliteSelfTests
         public string SatelliteSerial=SatSerial;public int Writes;public bool LoseWriteReply;
         public readonly List<string> Bodies=[];
         public JsonObject Led=new(){["CONTAINER"]="LEDRING",["ENABLE"]="1",["BRIGHTNESS"]="50"};
+        public int SpeedStarts,SpeedStops,SpeedPolls;public int CompleteAfter=2;public bool? LastReverse;
         public Task<JsonObject> SendAsync(string path,string? body=null,CancellationToken token=default)
         {
             Check(LocalWire.Allows(path,body),"Test client sent a request outside the transport allowlist: "+path);
@@ -27,6 +28,11 @@ internal static class SatelliteSelfTests
                 if(LoseWriteReply)throw new HttpRequestException("lost reply");
                 var request=JsonNode.Parse(body)!["REQUEST"]!.AsObject();
                 if(request["LEDRING"] is JsonObject led)foreach(var kv in led)Led[kv.Key]=kv.Value?.DeepClone();
+                if(request["SPEEDTESTBH"] is JsonObject test)
+                {
+                    if(Catalog.Text(test["ENABLE"])=="1"){SpeedStarts++;SpeedPolls=0;LastReverse=Catalog.Text(test["REVERSE"])=="1";}
+                    else SpeedStops++;
+                }
                 return Task.FromResult(new JsonObject{["STATUS"]="SUCCESS"});
             }
             if(path=="/getData?key=DEVICE_INFO_ALL")return Task.FromResult(new JsonObject{["STATUS"]="OK",["DEVICE_INFO"]=new JsonObject{["SERIAL_KEY"]=MainSerial}});
@@ -36,10 +42,19 @@ internal static class SatelliteSelfTests
             {
                 "DEVICE_INFO_ALL"=>new(){["HNEIPADDRESS"]=SatIp,["DEVICE_INFO"]=new JsonObject{["SERIAL_KEY"]=SatelliteSerial,["MODEL_NAME"]="W30"}},
                 "LEDRING_ALL"=>new(){["LEDRING"]=Led.DeepClone()},
+                "SPEEDTESTBH_ALL"=>SpeedResult(),
                 _=>new(){["FIRMWARE"]=new JsonObject{["VERSION"]="AXR.0814"}}
             };
             reply["STATUS"]="OK";
             return Task.FromResult(reply);
+        }
+        JsonObject SpeedResult()
+        {
+            SpeedPolls++;
+            var done=SpeedPolls>=CompleteAfter;
+            var test=new JsonObject{["HNEIPADDRESS"]=SatIp,["DIAGSTATE"]=done?"Complete":"Requested"};
+            if(done)test["RESULT"]=JsonNode.Parse("""{"end":{"sum_sent":{"bits_per_second":480000000},"sum_received":{"bits_per_second":920000000}}}""");
+            return new(){["SPEEDTESTBH"]=test};
         }
         public void Dispose(){}
     }
@@ -170,6 +185,32 @@ internal static class SatelliteSelfTests
             var unverified=await client.SetSatelliteDfsAsync(Target,false,ignoring);
             Check(ignoring.Puts==1 && unverified.Contains("still reports"),"An unapplied DFS change was reported as verified.");
         }
-        Console.WriteLine("PASS: satellite forwarding allowlist, restart-only reset, identity checks, verified forwarded save, mesh-agent DFS XML, one-shot write and read-back. No network requests.");
+        // Backhaul speed test: forwarded start/poll/stop allowlist, both directions, iperf3 parse, server always stopped.
+        Func<int,CancellationToken,Task> nowait=(_,_)=>Task.CompletedTask;
+        Check(BackhaulSpeedTest.ParseMbps(JsonNode.Parse("""{"end":{"sum_received":{"bits_per_second":920000000}}}"""),true)==920 &&
+            BackhaulSpeedTest.ParseMbps(JsonNode.Parse("""{"end":{"sum_sent":{"bits_per_second":480000000}}}"""),false)==480 &&
+            BackhaulSpeedTest.ParseMbps(JsonNode.Parse("\"{\\\"end\\\":{\\\"sum_sent\\\":{\\\"bits_per_second\\\":480000000}}}\""),false)==480 &&
+            BackhaulSpeedTest.ParseMbps(JsonNode.Parse("\"not json\""),false) is null,"iperf3 throughput parsing changed.");
+        foreach(var bad in new[]{
+            "{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"HNEIPADDRESS\":\"192.168.0.20\",\"SPEEDTESTBH\":{\"ENABLE\":\"1\",\"IPADDRESS\":\"8.8.8.8\",\"REVERSE\":\"0\",\"DIAGSTATE\":\"Requested\"}}}",
+            "{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"HNEIPADDRESS\":\"192.168.0.20\",\"SPEEDTESTBH\":{\"ENABLE\":\"1\",\"IPADDRESS\":\"192.168.0.1\",\"REVERSE\":\"2\",\"DIAGSTATE\":\"Requested\"}}}",
+            "{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"HNEIPADDRESS\":\"192.168.0.20\",\"SPEEDTESTBH\":{\"ENABLE\":\"1\",\"IPADDRESS\":\"192.168.0.1\",\"REVERSE\":\"0\",\"DIAGSTATE\":\"Go\"}}}"})
+            Refuses(()=>Settings.ValidateEnvelope(bad),"A malformed satellite speed-test request was admitted.");
+        var speedWire=new ForwardingWire();
+        using(var client=new RouterClient(record,speedWire))
+        {
+            var measured=await client.RunBackhaulSpeedTestAsync(Target,null,nowait);
+            Check(speedWire.SpeedStarts==2 && speedWire.SpeedStops>=1,"Both directions did not run with the server stopped afterwards.");
+            Check(measured.DownMbps==920 && measured.UpMbps==480,"Backhaul throughput was not measured per direction: "+measured.Summary);
+            // The last forwarded write must be the stop (ENABLE 0), never left running.
+            Check(speedWire.Bodies[^1].Contains("\"ENABLE\":\"0\""),"The iperf3 server was not stopped last.");
+        }
+        var mismatchSpeed=new ForwardingWire{SatelliteSerial="SATELLITE999"};
+        using(var client=new RouterClient(record,mismatchSpeed))
+        {
+            await RefusesAsync(()=>client.RunBackhaulSpeedTestAsync(Target,null,nowait),"A speed test ran against a mismatched satellite serial.");
+            Check(mismatchSpeed.SpeedStarts==0,"A speed test started despite an identity mismatch.");
+        }
+        Console.WriteLine("PASS: satellite forwarding allowlist, restart-only reset, identity checks, verified forwarded save, mesh-agent DFS XML, backhaul speed test start/poll/stop, one-shot write and read-back. No network requests.");
     }
 }

@@ -544,6 +544,60 @@ internal sealed partial class RouterClient : IDisposable
         using var agent=testAgent??new MeshAgentWire(target);
         return await MeshAgent.ReadRadioAsync(agent,target,token);
     }
+    /// <summary>
+    /// EXPERIMENTAL: measures the satellite's backhaul throughput with the firmware's iperf3 test.
+    /// Starts an iperf3 server on the main node and a client on the satellite (one forwarded write per
+    /// direction), polls the forwarded SPEEDTESTBH result until it completes or times out, and always
+    /// stops the server afterwards. Each direction is a single run that is never retried.
+    /// </summary>
+    public async Task<BackhaulSpeedTest> RunBackhaulSpeedTestAsync(SatelliteTarget target,IProgress<string>? progress=null,
+        Func<int,CancellationToken,Task>? delay=null,CancellationToken token=default)
+    {
+        delay??=Task.Delay;
+        await VerifySatelliteAsync(target,token);
+        if(!SatelliteForwarding.ValidAddress(record.Address))throw new RouterException("The main router's LAN address is unavailable to host the test.");
+        double? down=null,up=null;var state="No result was returned.";
+        try
+        {
+            foreach(var (reverse,label) in new[]{(true,"download"),(false,"upload")})
+            {
+                token.ThrowIfCancellationRequested();
+                progress?.Report("Starting the "+label+" test on "+target.Name+"…");
+                try{await wire.SendAsync("/setData",SatelliteForwarding.BackhaulSpeedTestStart(target.Address,record.Address,reverse),token);}
+                catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException && !token.IsCancellationRequested)
+                {throw new RouterException("The speed-test request was sent, but its result is unknown. It was not retried.");}
+                JsonNode? result=null;
+                for(var attempt=0;attempt<20 && result is null;attempt++)
+                {
+                    await delay(2000,token);
+                    JsonObject reading;
+                    try{reading=await ReadSpeedTestAsync(target,token);}
+                    catch(RouterException) when(!token.IsCancellationRequested){continue;}
+                    var status=Catalog.Text(reading["SPEEDTESTBH"]?["DIAGSTATE"]);
+                    progress?.Report("Backhaul "+label+" test… "+(status.Length>0?status:"running"));
+                    if(status is "Complete" or "Completed"){result=reading["SPEEDTESTBH"]?["RESULT"];state="Completed.";}
+                    else if(status.StartsWith("Error",StringComparison.OrdinalIgnoreCase) || status is "None"){state="The router reported: "+status;break;}
+                }
+                if(result is null && state=="No result was returned.")state="The "+label+" test did not finish in time.";
+                var mbps=BackhaulSpeedTest.ParseMbps(result,reverse);
+                if(reverse)down=mbps;else up=mbps;
+            }
+        }
+        finally
+        {
+            // Always turn the iperf3 server back off, even on cancellation.
+            try{await wire.SendAsync("/setData",SatelliteForwarding.BackhaulSpeedTestStop(target.Address),CancellationToken.None);}
+            catch(Exception ex) when(ex is RouterException or HttpRequestException or TaskCanceledException){}
+        }
+        return new(target.Serial,down,up,state);
+    }
+    internal async Task<JsonObject> ReadSpeedTestAsync(SatelliteTarget target,CancellationToken token=default)
+    {
+        var value=await wire.SendAsync(SatelliteForwarding.SpeedTestReadPath(target.Address),null,token);
+        var echo=Catalog.Text(value["HNEIPADDRESS"]);
+        if(echo.Length>0 && echo!=target.Address)throw new RouterException("The main router answered for a different satellite address.");
+        return value;
+    }
     public void Dispose()=>wire.Dispose();
 }
 

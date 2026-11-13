@@ -95,3 +95,38 @@ XML responses are size-limited, DTDs are refused, and unrequested parameters are
 rejected.
 
 This is not something the official app does, and it hasn't been tried on hardware.
+
+## Backhaul speed test (experimental)
+
+`SPEEDTESTBH` runs the router's built-in iperf3 test between the main node and a
+satellite, giving real throughput rather than the passive PHY link rate shown in
+the mesh view. It is a forwarded operation:
+
+- Start (per direction): `/setData` with `HNEIPADDRESS=<satellite>` and
+  `SPEEDTESTBH{ENABLE:"1", IPADDRESS:<main node LAN IP>, REVERSE:"0"|"1",
+  DIAGSTATE:"Requested"}`. The firmware enables an iperf3 **server** on the main
+  node (`IPerf3Server.Enable`) and starts the **client** on the satellite
+  (forwarded `IPerf3Client.*`). `REVERSE=1` measures download to the node (server
+  sends), `REVERSE=0` measures upload from it.
+- Poll: `/getData?key=SPEEDTESTBH_ALL&ip=<satellite>` until `DIAGSTATE` is
+  `Complete`; `RESULT` then holds the iperf3 JSON, from which
+  `end.sum_received`/`end.sum_sent` `bits_per_second` is read.
+- Stop: `/setData` with `SPEEDTESTBH{ENABLE:"0"}`. The app always stops the server
+  afterwards, including on cancellation.
+
+The app (`SatelliteForwarding`, `RouterClient.RunBackhaulSpeedTestAsync`) verifies
+the satellite's serial first, runs each direction once without retry, and never
+leaves the server running. Untested on hardware.
+
+## Client and band steering are controller-wide, not per-node
+
+The main node and satellites do **not** carry independent client-steering
+settings. The HNC controller (`libhnc`) runs steering centrally: a steering
+candidate list, RSSI and channel-utilisation thresholds (`StaRSSILowThresh`,
+`ChanUtilHighThresh` — commented defaults in `hnc.cfg`), a don't-steer list,
+failed-steer backoff, and 802.11v BTM steer requests issued across all nodes.
+`HNC_CLIENT_STEERING_ALL` is **read-only** in the mobile API (`FrontendHandler`
+lists it as `get`), and band steering (`X_ARRIS_COM_BandSteeringEnable`) is a
+single whole-network value that the firmware reports as "Always 1 on Ax" (W30).
+So there is no per-node steering knob to expose, and a device that stays on
+2.4 GHz is a client/threshold behaviour the local API cannot reconfigure.

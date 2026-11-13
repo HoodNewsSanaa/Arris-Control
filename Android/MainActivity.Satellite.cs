@@ -34,6 +34,7 @@ public sealed partial class MainActivity
         foreach (var section in Settings.Sections(snapshot).Where(s => SatelliteForwarding.WriteContainers.Contains(s.Container)))
             Editor(section, save: getters => SaveSatellite(target, section, getters));
 
+        ShowSatelliteBackhaulSpeed(target);
         ShowSatelliteDfs(target);
 
         var restart = Card("Restart satellite", "Restarts only this satellite. Devices near it lose Wi-Fi for a few minutes. Settings are kept; this is not a reset.");
@@ -86,6 +87,25 @@ public sealed partial class MainActivity
         });
         Action(card, "Turn fronthaul DFS OFF on this satellite", () => SetSatelliteDfs(target, false, state), Tone.Primary);
         Action(card, "Turn fronthaul DFS ON on this satellite", () => SetSatelliteDfs(target, true, state));
+    }
+
+    void ShowSatelliteBackhaulSpeed(SatelliteTarget target)
+    {
+        var card = Card("Backhaul speed test", "Measures the real throughput of this satellite's wireless link to the main router, in both directions, using the router's built-in iperf3 test. This is actual throughput, not the link rate shown in the mesh diagram.",
+            chipText: "Experimental", chipColor: Palette.Muted);
+        card.AddView(Label("The test runs for a few seconds each way and briefly loads the backhaul. It starts a test server on the main router and stops it when finished. Not yet verified on hardware.", 12, color: Palette.Muted));
+        var result = Label("No test run yet.", 15);
+        card.AddView(result);
+        Action(card, "Run backhaul speed test", async () =>
+        {
+            if (!await Confirm("Run backhaul speed test", $"Measure the backhaul throughput to {target.Name} ({target.Serial})?\n\nThe test runs both directions for a few seconds each and briefly loads the mesh link. The satellite's identity is checked first.", "Run test"))
+            { status.Text = "Cancelled. No test was started."; return; }
+            result.Text = "Starting…";
+            var progress = new Progress<string>(message => { status.Text = message; result.Text = message; });
+            var measured = await Task.Run(() => client!.RunBackhaulSpeedTestAsync(target, progress, null, lifetime.Token), lifetime.Token);
+            result.Text = measured.Summary; status.Text = "Backhaul speed test finished.";
+            await Message("Backhaul speed test", measured.Summary);
+        }, Tone.Primary);
     }
 
     async Task SetSatelliteDfs(SatelliteTarget target, bool enable, TextView state)

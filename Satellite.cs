@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 using System.Xml;
 
 namespace ArrisControl;
@@ -30,6 +31,10 @@ internal static class SatelliteForwarding
 {
     public static readonly string[] ReadKeys=["DEVICE_INFO_ALL","FIRMWARE_ALL","DEVICESTATUS_ALL","LEDRING_ALL","LED_DISPLAY_ALL"];
     public static readonly string[] WriteContainers=["LEDRING","LED_DISPLAY"];
+    // The backhaul speed-test result is forwarded like a read but polled on demand, so it is not
+    // one of the always-read page keys above.
+    public const string SpeedTestKey="SPEEDTESTBH_ALL";
+    static readonly string[] ForwardReadKeys=ReadKeys.Append(SpeedTestKey).ToArray();
     public const string RebootMode="SIMPLE_RESET";
 
     public static bool ValidAddress(string? address)=>address is not null && Regex.IsMatch(address,@"^\d{1,3}(?:\.\d{1,3}){3}$") &&
@@ -41,10 +46,32 @@ internal static class SatelliteForwarding
         if(!ValidAddress(address))throw new RouterException("A private satellite IPv4 address is required.");
         return "/getData?key="+key+"&ip="+address;
     }
+    public static string SpeedTestReadPath(string address)
+    {
+        if(!ValidAddress(address))throw new RouterException("A private satellite IPv4 address is required.");
+        return "/getData?key="+SpeedTestKey+"&ip="+address;
+    }
     public static bool IsReadPath(string path)
     {
         var match=Regex.Match(path,@"^/getData\?key=([A-Z_]+)&ip=([0-9.]{7,15})$");
-        return match.Success && ReadKeys.Contains(match.Groups[1].Value) && ValidAddress(match.Groups[2].Value);
+        return match.Success && ForwardReadKeys.Contains(match.Groups[1].Value) && ValidAddress(match.Groups[2].Value);
+    }
+    // ---- Backhaul (node) speed test: iperf3 server on the main node, client on the satellite ----
+    static JsonObject SpeedTestBody(string address,JsonObject test)=>
+        new(){["REQUEST"]=new JsonObject{["OPERTYPE"]="MODIFY",["HNEIPADDRESS"]=address,["SPEEDTESTBH"]=test}};
+    /// <summary>reverse=true measures download to the node (server sends); false measures upload from it.</summary>
+    public static string BackhaulSpeedTestStart(string address,string serverIp,bool reverse)
+    {
+        if(!ValidAddress(address))throw new RouterException("A private satellite IPv4 address is required.");
+        if(!ValidAddress(serverIp))throw new RouterException("The main router needs a private LAN address to host the test.");
+        var body=SpeedTestBody(address,new JsonObject{["ENABLE"]="1",["IPADDRESS"]=serverIp,["REVERSE"]=reverse?"1":"0",["DIAGSTATE"]="Requested"}).ToJsonString();
+        Settings.ValidateEnvelope(body);return body;
+    }
+    public static string BackhaulSpeedTestStop(string address)
+    {
+        if(!ValidAddress(address))throw new RouterException("A private satellite IPv4 address is required.");
+        var body=SpeedTestBody(address,new JsonObject{["ENABLE"]="0"}).ToJsonString();
+        Settings.ValidateEnvelope(body);return body;
     }
     /// <summary>Adds the satellite address to an already-validated main-node settings request.</summary>
     public static string Forward(string body,string address)
@@ -80,12 +107,56 @@ internal static class SatelliteForwarding
                 throw new RouterException("Only a plain satellite restart is allowed. Factory and Wi-Fi resets are refused.");
             return;
         }
+        if(entry.Key=="SPEEDTESTBH")
+        {
+            if(entry.Value is not JsonObject test)throw new RouterException("Unsupported satellite speed-test request.");
+            var enable=Catalog.Text(test["ENABLE"]);
+            if(enable=="0")
+            {
+                if(test.Count!=1 || test["ENABLE"] is not JsonValue)throw new RouterException("Unsupported satellite speed-test stop request.");
+                return;
+            }
+            if(enable!="1" || test.Count!=4 || test["ENABLE"] is not JsonValue || test["IPADDRESS"] is not JsonValue ||
+                test["REVERSE"] is not JsonValue || test["DIAGSTATE"] is not JsonValue ||
+                !ValidAddress(Catalog.Text(test["IPADDRESS"])) || Catalog.Text(test["REVERSE"]) is not ("0" or "1") || Catalog.Text(test["DIAGSTATE"])!="Requested")
+                throw new RouterException("Unsupported satellite speed-test request.");
+            return;
+        }
         if(!WriteContainers.Contains(entry.Key))throw new RouterException("This setting cannot be changed on a satellite.");
         // The remaining body must also pass the normal per-container field allowlist.
         Settings.ValidateEnvelope(new JsonObject{["REQUEST"]=new JsonObject{["OPERTYPE"]="MODIFY",[entry.Key]=entry.Value?.DeepClone()}}.ToJsonString());
     }
 }
 
+/// <summary>Measured iperf3 backhaul throughput for one node. Null rates mean the test did not complete.</summary>
+internal sealed record BackhaulSpeedTest(string Serial,double? DownMbps,double? UpMbps,string State)
+{
+    static string One(double? m)=>m is null?"not measured":m.Value>=1000?(m.Value/1000).ToString("0.##")+" Gbps":m.Value.ToString("0")+" Mbps";
+    public string Summary=>"Measured backhaul throughput\nDownload to node: "+One(DownMbps)+"\nUpload from node: "+One(UpMbps)
+        +(DownMbps is null && UpMbps is null?"\n"+State:"");
+    /// <summary>Pulls bits/second out of the iperf3 RESULT object. reverse=true → the node is the receiver.</summary>
+    public static double? ParseMbps(JsonNode? result,bool reverse)
+    {
+        if(result is JsonValue raw && raw.TryGetValue<string>(out var text))
+        {try{result=JsonNode.Parse(text);}catch(JsonException){return null;}}
+        if(result is not JsonObject obj)return null;
+        var end=obj["end"] as JsonObject;
+        var primary=(end?[reverse?"sum_received":"sum_sent"] as JsonObject)?["bits_per_second"];
+        var bps=ToNumber(primary) ?? ToNumber((end?["sum"] as JsonObject)?["bits_per_second"]) ?? FindBps(obj,0);
+        return bps is > 0 and < 1e12 ? Math.Round(bps.Value/1_000_000,2) : null;
+    }
+    static double? ToNumber(JsonNode? node)=>node is JsonValue v && v.TryGetValue<double>(out var d)?d:null;
+    static double? FindBps(JsonObject obj,int depth)
+    {
+        if(depth>6)return null;
+        foreach(var kv in obj)
+        {
+            if(kv.Key=="bits_per_second"){var n=ToNumber(kv.Value);if(n is >0)return n;}
+            if(kv.Value is JsonObject child){var n=FindBps(child,depth+1);if(n is not null)return n;}
+        }
+        return null;
+    }
+}
 internal sealed record RadioInfo(string Role,string Band,string Channel,string Bandwidth,bool? Dfs,string DfsRaw,string AutoChannel)
 {
     static string Or(string v)=>v.Length>0?v:"not reported";
