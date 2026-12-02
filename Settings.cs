@@ -46,7 +46,15 @@ internal static class Settings
         new("PARENTAL_CONTROL_ALL","PARENTAL_CONTROL","Parental controls",[Toggle("ENABLE","Enable parental controls")]),
         new("QoS_ALL","QoS","Quality of service",[Toggle("ENABLE","Enable quality of service")]),
         Wifi("WIFI_24G","Main Wi-Fi · 2.4 GHz",false),Wifi("WIFI_5G","Main Wi-Fi · 5 GHz",false),
-        Wifi("WIFI_GUEST_24G","Guest Wi-Fi · 2.4 GHz",true),Wifi("WIFI_GUEST_5G","Guest Wi-Fi · 5 GHz",true)
+        Wifi("WIFI_GUEST_24G","Guest Wi-Fi · 2.4 GHz",true),Wifi("WIFI_GUEST_5G","Guest Wi-Fi · 5 GHz",true),
+        new("AUTO_WOBA_SAT_STATUS_ALL","AUTO_WOBA","Automatic mesh onboarding",[
+            Toggle("ENABLE","Automatic onboarding enabled"),
+            Text("TIMEOUT","Pairing window (seconds)","positive")],false,
+            "Automatic onboarding lets a new mesh node join without the phone app. The node must be powered on and in pairing mode."),
+        new("AUTO_WOBA_SAT_STATUS_ALL","OB_SOBA_STATE","Mesh pairing window",[Toggle("SET_STATE","Pairing window active")],false,
+            "Starts or stops the router's satellite onboarding agent. The router searches for new nodes while the window is open."),
+        new("AUTO_WOBA_SAT_STATUS_ALL","TOPOLOGY_UPDATE","Fast topology updates",[Toggle("ENABLE","Fast topology updates")],false,
+            "Faster topology reporting can increase management traffic.")
     ];
     static SettingDefinition Wifi(string container,string title,bool guest)=>new(container+"_ALL",container,title,
         guest ? [Toggle("ENABLE","Guest Wi-Fi enabled"),Text("SSIDNAME","Network name","ssid"),Text("PASSPHRASE","New Wi-Fi password","password","Leave blank to keep the current password.")]
@@ -192,6 +200,17 @@ internal static class Settings
         var body=new JsonObject{["REQUEST"]=new JsonObject{["OPERTYPE"]=operation,[container]=payload}}.ToJsonString();
         ValidateEnvelope(body);
         return new(def,container,index,identity,before,expected,body,string.Join("\n",changes)+(def.Impact.Length>0?"\n\n"+def.Impact:""),operation);
+    }
+    public static void ValidateAction(string container,JsonObject fields)
+    {
+        var def=Definitions.FirstOrDefault(d=>d.Container==container)??throw new RouterException("This operation is not available in this build.");
+        var allowed=def.Fields.ToDictionary(f=>f.Key,StringComparer.Ordinal);
+        if(fields.Count==0)throw new RouterException("The request was empty.");
+        foreach(var kv in fields)
+        {
+            if(!allowed.TryGetValue(kv.Key,out var field) || kv.Value is not JsonValue)throw new RouterException("Unexpected settings field; request refused.");
+            Validate(field,Catalog.Text(kv.Value));
+        }
     }
     public static void ValidateEnvelope(string body)
     {

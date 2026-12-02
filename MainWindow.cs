@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace ArrisControl;
@@ -36,7 +37,7 @@ internal sealed class MainWindow : Window
     readonly DataGrid readGrid=GridFor(("Query","Key","*"),("Result","Status","180"),("Read at","Time","180"));
     readonly TabControl tabs=new();readonly Button refresh,import,export,updates;readonly ProgressBar progress=new(){Height=3,IsIndeterminate=true,Visibility=Visibility.Collapsed};
     readonly Dictionary<string,Snapshot> snapshots=new();readonly bool testMode;readonly CancellationTokenSource cancellation=new();
-    RouterClient? client;CredentialRecord? activeRecord;Button? bypassOff,bypassOn;Page page=Catalog.Pages[0];Snapshot? current;bool busy,dirty,rendering,changingSelection;
+    RouterClient? client;CredentialRecord? activeRecord;Button? bypassOff,bypassOn;Page page=Catalog.Pages[0];Snapshot? current;bool busy,dirty,rendering,changingSelection;DispatcherTimer? meshPoll;
 
     public MainWindow(bool testMode=false)
     {
@@ -60,7 +61,7 @@ internal sealed class MainWindow : Window
         var foot=Theme.Text("Local access · Credentials protected by Windows · Changes are sent only after Save and confirmation",12,Theme.Muted);foot.Margin=new Thickness(0,12,0,0);Grid.SetRow(foot,5);main.Children.Add(foot);
         filter.TextChanged+=(_,_)=>FilterRows();nav.SelectionChanged+=async(_,_)=>await SelectPageAsync();routerPicker.SelectionChanged+=async(_,_)=>await SelectRouterAsync();
         Loaded+=async(_,_)=>{if(!testMode){routerPicker.ItemsSource=CredentialStore.Find();if(routerPicker.Items.Count>0)routerPicker.SelectedIndex=0;else ShowNoCredential();}await Task.CompletedTask;};
-        Closing+=OnClosing;Closed+=(_,_)=>{cancellation.Cancel();client?.Dispose();cancellation.Dispose();};
+        Closing+=OnClosing;Closed+=(_,_)=>{cancellation.Cancel();meshPoll?.Stop();client?.Dispose();cancellation.Dispose();};
         changingSelection=true;nav.SelectedIndex=0;changingSelection=false;description.Text=page.Description;
     }
     static DataGrid GridFor(params (string Header,string Property,string Width)[] columns)
@@ -93,6 +94,7 @@ internal sealed class MainWindow : Window
     async Task RefreshAsync(bool discard=true)
     {
         if(busy)return;if(discard && !DiscardEdits())return;
+        StopMeshPolling();
         if(client is null){ShowNoCredential();return;}
         SetBusy(true);current=null;content.Children.Clear();fullGrid.ItemsSource=null;readGrid.ItemsSource=null;status.Text="Reading "+page.Name.ToLowerInvariant()+" directly from the router…";
         try
@@ -219,6 +221,7 @@ internal sealed class MainWindow : Window
     }
     void RenderTopology(Snapshot snapshot)
     {
+        content.Children.Add(BuildMeshSection(snapshot));
         if(snapshot.Data.TryGetValue("NETWORKMAP_ALL",out var data) && data["HNC"] is JsonObject root)
         {
             TreeViewItem Node(JsonObject node,int depth)
@@ -232,6 +235,130 @@ internal sealed class MainWindow : Window
         }
         var table=GridFor(("Information","Label","*"),("Value","Value","*"));table.MaxHeight=350;table.ItemsSource=snapshot.Rows.Where(r=>r.Source!="NETWORKMAP_ALL").Select(r=>new{Label=Humanize(r.Field),r.Value}).ToArray();content.Children.Add(Theme.Card(table));
     }
+    sealed record MeshNode(string Serial,string Model,string WanMac,string BackhaulMac,string State);
+    static JsonObject? MeshStatus(Snapshot snapshot)=>snapshot.Data.TryGetValue("AUTO_WOBA_SAT_STATUS_ALL",out var data)?data["AUTO_WOBA_SAT_STATUS"] as JsonObject:null;
+    static List<MeshNode> MeshNodes(JsonObject? status)
+    {
+        var nodes=new List<MeshNode>();
+        if(status?["SAT_LIST"] is not JsonArray array)return nodes;
+        foreach(var item in array.OfType<JsonObject>())
+            nodes.Add(new(Catalog.Text(item["MAX_SERIAL_NO"]),Catalog.Text(item["MAX_MODEL_NO"]),Catalog.Text(item["MAX_WAN_MAC"]),Catalog.Text(item["MAX_WiFi_MAC_BH"]),Catalog.Text(item["SAT_STATE"])));
+        return nodes;
+    }
+    static string? TopologyFastUpdate(Snapshot snapshot)
+    {
+        if(!snapshot.Data.TryGetValue("CAPABILITIES_ALL",out var data))return null;
+        foreach(var entry in data)
+            if(entry.Value is JsonObject obj && obj.TryGetPropertyValue("HNC_STATUS",out var value))
+            {var text=Catalog.Text(value);return text.Length>0?text:null;}
+        return null;
+    }
+    Border BuildMeshSection(Snapshot snapshot)
+    {
+        var box=new StackPanel();box.Children.Add(Theme.Text("Mesh nodes",20));
+        var status=MeshStatus(snapshot);var enabled=Catalog.Text(status?["ENABLE"])=="1";
+        var agent=Catalog.Text(status?["AGENT_STATE"]);var window=Catalog.Text(status?["AGENT_TIMEOUT"]);var nodes=MeshNodes(status);
+        var state=Theme.Text(status is null?"Mesh status unavailable · Refresh to read the router":$"Automatic onboarding: {(enabled?"On":"Off")} · Pairing agent: {(agent.Length>0?agent:"unknown")} · Window: {(window.Length>0?window+" s":"unknown")}",17);
+        state.Margin=new Thickness(0,10,0,8);box.Children.Add(state);
+        box.Children.Add(Theme.Text("The phone app pairs new nodes over Bluetooth. Without it, enable automatic onboarding and open the pairing window, then power on the new node in pairing mode. The node joins the hidden backhaul network and appears below. No cloud account is used.",13,Theme.Muted));
+        var grid=GridFor(("Node","Serial","*"),("Model","Model","110"),("WAN MAC","WanMac","165"),("Backhaul MAC","BackhaulMac","165"),("State","State","110"));
+        grid.MaxHeight=220;grid.Margin=new Thickness(0,13,0,0);
+        grid.ItemsSource=nodes.Select(n=>new{Serial=n.Serial.Length>0?n.Serial:"(hidden)",Model=n.Model,WanMac=n.WanMac,BackhaulMac=n.BackhaulMac,State=n.State}).ToArray();
+        box.Children.Add(grid);
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,14,0,0)};
+        var add=Theme.Button("Add a mesh node…",async(_,_)=>await AddMeshNodeAsync(snapshot),true);add.IsEnabled=client is not null && !testMode;
+        var stop=Theme.Button("Stop pairing window",async(_,_)=>await StopMeshPairingAsync());stop.IsEnabled=agent.Length>0 && agent!="0";
+        var refreshNodes=Theme.Button("Refresh nodes",async(_,_)=>await RefreshAsync(false));
+        var topology=Theme.Button(TopologyFastUpdate(snapshot)=="1"?"Turn fast topology updates off":"Turn fast topology updates on",async(_,_)=>await ToggleTopologyAsync(snapshot));topology.IsEnabled=TopologyFastUpdate(snapshot) is not null;
+        buttons.Children.Add(add);buttons.Children.Add(stop);buttons.Children.Add(refreshNodes);buttons.Children.Add(topology);
+        box.Children.Add(buttons);return Theme.Card(box);
+    }
+    async Task AddMeshNodeAsync(Snapshot snapshot)
+    {
+        if(client is null || busy || testMode)return;
+        var status=MeshStatus(snapshot);
+        var currentTimeout=int.TryParse(Catalog.Text(status?["AGENT_TIMEOUT"]),out var parsed)&&parsed>0?parsed:300;
+        var dialog=new Window{Title="Add a mesh node",Owner=this,Width=660,Height=480,WindowStartupLocation=WindowStartupLocation.CenterOwner,FontSize=14};
+        var panel=new StackPanel{Margin=new Thickness(22)};panel.Children.Add(Theme.Text("Add a mesh node",22));
+        var steps=Theme.Text("1. Power on the new node and wait for its status light to enter pairing mode (see its quick start guide).\n2. Choose how long the router should search for it.\n3. Start the pairing window and watch for the node to appear.",13,Theme.Muted);
+        steps.Margin=new Thickness(0,10,0,0);panel.Children.Add(steps);
+        var timeoutRow=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,18,0,0)};
+        timeoutRow.Children.Add(Theme.Text("Pairing window (seconds)  "));var timeoutBox=new TextBox{Text=currentTimeout.ToString(),Width=110};timeoutRow.Children.Add(timeoutBox);panel.Children.Add(timeoutRow);
+        var log=Theme.Text("Not started.",13,Theme.Muted);log.Margin=new Thickness(0,14,0,0);panel.Children.Add(log);
+        var actions=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,16,0,0)};
+        var start=Theme.Button("Start pairing window",(_,_)=>{},true);var stop=Theme.Button("Stop pairing window",(_,_)=>{});stop.IsEnabled=false;var close=Theme.Button("Close",(_,_)=>dialog.Close());
+        actions.Children.Add(start);actions.Children.Add(stop);actions.Children.Add(close);panel.Children.Add(actions);
+        dialog.Content=new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        var baseline=MeshNodes(status).Select(n=>n.Serial).Where(s=>s.Length>0).ToHashSet(StringComparer.Ordinal);
+        var router=client;
+        start.Click+=async(_,_)=>
+        {
+            if(busy)return;
+            if(!int.TryParse(timeoutBox.Text.Trim(),out var seconds)||seconds is <30 or >3600){MessageBox.Show(dialog,"Use a pairing window between 30 and 3600 seconds.","Pairing window",MessageBoxButton.OK,MessageBoxImage.Warning);return;}
+            if(MessageBox.Show(dialog,$"Open the pairing window for {seconds} seconds and enable automatic onboarding?\n\nThe router will search for a new node. Existing mesh nodes are not changed.","Start mesh pairing",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            start.IsEnabled=false;log.Foreground=Theme.Muted;log.Text="Enabling automatic onboarding…";SetBusy(true);
+            try
+            {
+                await router.SendActionAsync("AUTO_WOBA",new JsonObject{["ENABLE"]="1",["TIMEOUT"]=seconds.ToString()},cancellation.Token);
+                log.Text="Opening the pairing window…";
+                await router.SendActionAsync("OB_SOBA_STATE",new JsonObject{["SET_STATE"]="1"},cancellation.Token);
+                log.Text="Pairing window open. Searching for a new node…";stop.IsEnabled=true;StartMeshPolling(log,baseline);
+            }
+            catch(Exception ex){log.Text=FriendlyError(ex);MessageBox.Show(dialog,log.Text,"Mesh pairing",MessageBoxButton.OK,MessageBoxImage.Information);start.IsEnabled=true;}
+            finally{SetBusy(false);}
+        };
+        stop.Click+=async(_,_)=>
+        {
+            stop.IsEnabled=false;
+            try{await router.SendActionAsync("OB_SOBA_STATE",new JsonObject{["SET_STATE"]="0"},cancellation.Token);log.Text="Pairing window closed.";}
+            catch(Exception ex){log.Text=FriendlyError(ex);}
+            StopMeshPolling();start.IsEnabled=true;
+        };
+        dialog.Closed+=(_,_)=>StopMeshPolling();
+        dialog.ShowDialog();await RefreshAsync(false);
+    }
+    async Task StopMeshPairingAsync()
+    {
+        if(client is null || busy || testMode)return;
+        if(MessageBox.Show(this,"Stop the mesh pairing window? The router will stop searching for new nodes.","Stop pairing",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        SetBusy(true);
+        try{await client.SendActionAsync("OB_SOBA_STATE",new JsonObject{["SET_STATE"]="0"},cancellation.Token);status.Text="Pairing window stopped.";}
+        catch(Exception ex){status.Text=FriendlyError(ex);MessageBox.Show(this,status.Text,"Stop pairing",MessageBoxButton.OK,MessageBoxImage.Information);}
+        finally{SetBusy(false);}
+        await RefreshAsync(false);
+    }
+    async Task ToggleTopologyAsync(Snapshot snapshot)
+    {
+        if(client is null || busy || testMode)return;
+        var current=TopologyFastUpdate(snapshot);
+        if(current is null){MessageBox.Show(this,"The firmware did not return the fast-topology state. Refresh the page first.","Fast topology updates",MessageBoxButton.OK,MessageBoxImage.Information);return;}
+        var target=current=="1"?"0":"1";
+        if(MessageBox.Show(this,$"Turn fast topology updates {(target=="1"?"on":"off")}?\n\nFaster topology reporting can increase management traffic.","Fast topology updates",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        SetBusy(true);
+        try{await client.SendActionAsync("TOPOLOGY_UPDATE",new JsonObject{["ENABLE"]=target},cancellation.Token);status.Text="Fast topology update changed.";}
+        catch(Exception ex){status.Text=FriendlyError(ex);MessageBox.Show(this,status.Text,"Fast topology updates",MessageBoxButton.OK,MessageBoxImage.Information);}
+        finally{SetBusy(false);}
+        await RefreshAsync(false);
+    }
+    void StartMeshPolling(TextBlock log,HashSet<string> baseline)
+    {
+        StopMeshPolling();meshPoll=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
+        meshPoll.Tick+=async(_,_)=>
+        {
+            if(client is null){StopMeshPolling();return;}
+            try
+            {
+                var reply=await client.ReadAsync("AUTO_WOBA_SAT_STATUS_ALL",cancellation.Token);
+                var status=reply["AUTO_WOBA_SAT_STATUS"] as JsonObject;var nodes=MeshNodes(status);var agent=Catalog.Text(status?["AGENT_STATE"]);
+                var fresh=nodes.Where(n=>n.Serial.Length>0 && !baseline.Contains(n.Serial)).ToList();
+                if(fresh.Count>0){log.Foreground=Theme.Blue;log.Text="New node detected: "+string.Join(", ",fresh.Select(n=>n.Serial+(n.Model.Length>0?" ("+n.Model+")":"")))+". Close this window and refresh the mesh page to review it.";}
+                else log.Text=$"Pairing agent: {(agent.Length>0?agent:"unknown")} · {nodes.Count} node(s) known · still searching…";
+            }
+            catch(Exception){/* transient read failures while the window is open are not fatal */}
+        };
+        meshPoll.Start();
+    }
+    void StopMeshPolling(){meshPoll?.Stop();meshPoll=null;}
     Border BuildSection(SettingSection section,bool adding=false)
     {
         var stack=new StackPanel();stack.Children.Add(Theme.Text(section.Title,20));
@@ -323,4 +450,19 @@ internal sealed class MainWindow : Window
         current=new(page,data,[new("NETWORKDNS_ALL",200,"OK",DateTimeOffset.Now,true)],data.SelectMany(kv=>Catalog.Flatten(kv.Value,kv.Key)).ToList(),DateTimeOffset.Now);snapshots[page.Id]=current;Render(current);
     }
     public void VerifyFixture(){var mode=Catalog.Text(current!.Data["DEVICEOPERMODE_ALL"]["DEVICEOPERMODE"]?["MODE"]);if(content.Children.Count<2 || fullGrid.Items.Count<5 || tabs.Items.Count!=2 || bypassOn?.IsEnabled!=(mode is "DUAL" or "IPV4ONLY") || bypassOff?.IsEnabled!=(mode=="BRIDGE"))throw new InvalidOperationException("Native UI/bypass binding failed.");}
+    public void LoadMeshFixture()
+    {
+        var mesh=Catalog.Pages.First(p=>p.Id=="mesh");page=mesh;title.Text=mesh.Name;description.Text=mesh.Description;
+        changingSelection=true;nav.SelectedItem=mesh;changingSelection=false;status.Text="Example data · No router requests";
+        var data=new Dictionary<string,JsonObject>{
+            ["AUTO_WOBA_SAT_STATUS_ALL"]=JsonNode.Parse("{\"STATUS\":\"OK\",\"AUTO_WOBA_SAT_STATUS\":{\"ENABLE\":\"1\",\"AGENT_TIMEOUT\":\"300\",\"AGENT_STATE\":\"Idle\",\"SAT_LIST\":[{\"MAX_SERIAL_NO\":\"SATTEST0001\",\"MAX_MODEL_NO\":\"W30\",\"MAX_WAN_MAC\":\"60:D2:48:00:00:01\",\"MAX_WiFi_MAC_BH\":\"60:D2:48:00:00:02\",\"SAT_STATE\":\"Connected\"}]}}")!.AsObject(),
+            ["CAPABILITIES_ALL"]=JsonNode.Parse("{\"STATUS\":\"OK\",\"CAPABILITIES\":{\"HNC_STATUS\":\"0\"}}")!.AsObject()};
+        current=new(mesh,data,[new("AUTO_WOBA_SAT_STATUS_ALL",200,"OK",DateTimeOffset.Now,true)],data.SelectMany(kv=>Catalog.Flatten(kv.Value,kv.Key)).ToList(),DateTimeOffset.Now);snapshots[mesh.Id]=current;Render(current);
+    }
+    public void VerifyMeshFixture()
+    {
+        var titles=content.Children.OfType<Border>().Select(b=>(b.Child as StackPanel)?.Children.OfType<TextBlock>().FirstOrDefault()?.Text).ToArray();
+        if(!titles.Contains("Mesh nodes"))throw new InvalidOperationException("Mesh section did not render.");
+        if(!content.Children.OfType<Border>().Any(b=>(b.Child as StackPanel)?.Children.OfType<DataGrid>().Any(g=>g.Items.Count==1)==true))throw new InvalidOperationException("Mesh node table did not render the example node.");
+    }
 }

@@ -33,7 +33,7 @@ internal static class Catalog
 {
     public static readonly Page[] Pages = [
         new("overview","Overview","Router status, firmware, Internet connection, and DNS.",["DEVICEOPERMODE_ALL","DEVICESTATUS_ALL","FIRMWARE_ALL","NETWORKDNS_ALL"]),
-        new("mesh","Mesh and devices","Topology, connected devices, radio channels, and backhaul information.",["NETWORKMAP_ALL","HOSTS_ALL","LINKSPEEDBH_ALL"]),
+        new("mesh","Mesh and devices","Topology, mesh nodes, pairing for new nodes, connected devices, radio channels, and backhaul information.",["NETWORKMAP_ALL","HOSTS_ALL","LINKSPEEDBH_ALL","AUTO_WOBA_SAT_STATUS_ALL","CAPABILITIES_ALL"]),
         new("wifi","Wi-Fi","Main and guest Wi-Fi settings. Saving Wi-Fi changes may disconnect this PC.",["WIFI_24G_ALL","WIFI_5G_ALL","WIFI_GUEST_24G_ALL","WIFI_GUEST_5G_ALL","WIFI_FH_BANDSTEERING_ALL","WIFISETTINGSFEATURE_ALL"]),
         new("internet","Internet and DNS","DNS servers, WAN information, and IPv6 routing.",["NETWORKDNS_ALL","NETWORKIP_ALL","DEVICEOPERMODE_ALL","WANSETTINGSFEATURE_ALL"]),
         new("lan","LAN and DHCP","DHCP addressing, leases, subnets, and UPnP.",["IPV4DHCPRANGE_ALL","IPV6DHCPRANGE_ALL","IPV4SUBNET_ALL","IPV6SUBNET_ALL","NETWORKMISC_ALL","LANSETTINGSFEATURE_ALL"]),
@@ -320,6 +320,20 @@ internal sealed class RouterClient : IDisposable
         }
         catch(Exception ex) when(ex is RouterException or HttpRequestException or TaskCanceledException)
         {return "Router accepted the save, but read-back failed. Reconnect if necessary and refresh. No save was retried.";}
+    }
+    /// <summary>One reviewed, single-shot action request (mesh pairing window, automatic onboarding, topology updates).</summary>
+    public async Task<string> SendActionAsync(string container,JsonObject fields,CancellationToken token=default)
+    {
+        var body=new JsonObject{["REQUEST"]=new JsonObject{["OPERTYPE"]="MODIFY",[container]=fields.DeepClone()}}.ToJsonString();
+        Settings.ValidateAction(container,fields);
+        Settings.ValidateEnvelope(body);
+        await ConnectAsync(token);await VerifyIdentityAsync(token);
+        JsonObject reply;
+        try{reply=await wire.SendAsync("/setData",body,token);}
+        catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException)
+        {throw new RouterException("The request was sent, but its result is unknown. Refresh before sending another one; no retry was attempted.");}
+        var status=Catalog.Text(reply["RESPONSE"]?["STATUS"]);
+        return status is "SUCCESS" or "OK" ? status : throw new RouterException("The router refused the request: "+(status.Length>0?status:"no status")+".");
     }
     public void Dispose()=>wire.Dispose();
 }

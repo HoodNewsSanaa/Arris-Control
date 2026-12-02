@@ -60,7 +60,8 @@ button optionally contacts GitHub; router access does not depend on that.
 ## Settings and information
 
 - Overview: routing mode, firmware version, WAN state, and DNS.
-- Mesh and devices: expandable topology, radios, clients, and backhaul data.
+- Mesh and devices: expandable topology, radios, clients, backhaul data, mesh-node
+  status, and a pairing window for adding a node without the phone app.
 - Wi-Fi: main/guest names, optional password changes, guest enable state,
   channel selection, and name broadcast where returned by the firmware.
 - Internet: IPv4/IPv6 DNS and routing/IPv6 mode.
@@ -88,6 +89,31 @@ only if the local API is reachable. This is not a verified recovery method:
 local reachability/login while bridged was confirmed in one user test after
 an address change, but turning bypass off and WAN-disconnected operation remain
 unverified.
+
+## Mesh nodes
+
+**Mesh and devices** lists the nodes the router reports (serial, model,
+WAN/backhaul MAC addresses, and firmware-reported node state) and can open a
+pairing window without the phone app:
+
+- **Add a mesh node** enables automatic onboarding (`AUTO_WOBA`) and signals the
+  router's satellite onboarding agent (`OB_SOBA_STATE`) for a chosen 30–3600
+  second window. Put the new node into pairing mode first; the dialog then polls
+  the router every few seconds and reports when a new node appears.
+- **Stop pairing window** closes the window early.
+- **Turn fast topology updates on/off** maps to `TOPOLOGY_UPDATE` and appears
+  only when the firmware reports the feature state (read from `CAPABILITIES_ALL`).
+
+Every mesh action is a single reviewed request: a confirmation dialog precedes
+it, no request is retried, values are validated against the firmware's accepted
+fields, and the result is shown in the status line. Bluetooth pairing through the
+phone app is not replaced; without it the new node must support router-driven
+automatic onboarding. Node removal and per-node settings are not exposed by this
+firmware's local API and are not offered.
+
+These paths were derived from the device's own local API and PHP handler source
+(`AUTO_WOBA`, `OB_SOBA_STATE`, `TOPOLOGY_UPDATE`, `AUTO_WOBA_SAT_STATUS_ALL`).
+Live add-node behavior still needs validation on real hardware.
 
 The earlier Windows client verified local login and protected configuration
 reads on a W30-family mAX. Native protocol, payload, stale-update, privacy,

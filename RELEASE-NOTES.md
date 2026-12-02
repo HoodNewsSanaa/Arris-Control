@@ -1,3 +1,12 @@
+Adds mesh-node management derived from the router's local API: node list with
+serial/model/MAC/state, a pairing window that enables automatic onboarding
+(`AUTO_WOBA`) and starts the satellite onboarding agent (`OB_SOBA_STATE`), live
+polling for a new node, a stop control, and a fast-topology-update toggle
+(`TOPOLOGY_UPDATE`). Every action is one confirmed request with validated fields
+and no retry; offline tests cover the new validation and action paths, and the
+WPF smoke test covers the mesh page fixture. Live add-node behavior still needs
+validation on real hardware.
+
 Automatically locates the selected router when its saved IP stops matching or
 responding, including address changes after enabling bypass. Checks the saved
 address first, then performs bounded local Wi-Fi/Ethernet discovery on port 50011.

@@ -21,6 +21,8 @@ internal static class SelfTests
             {
                 Writes++;if(LoseWriteReply)throw new HttpRequestException("simulated connection loss");
                 Settings.ValidateEnvelope(body!);var request=JsonNode.Parse(body!)!["REQUEST"]!;
+                if(request["AUTO_WOBA"] is not null || request["OB_SOBA_STATE"] is not null || request["TOPOLOGY_UPDATE"] is not null)
+                    return Task.FromResult(new JsonObject{["RESPONSE"]=new JsonObject{["STATUS"]="SUCCESS"}});
                 if(request["DEVICEOPERMODE"] is JsonObject mode){State["DEVICEOPERMODE_ALL"]["DEVICEOPERMODE"]=mode.DeepClone();return Task.FromResult(new JsonObject{["STATUS"]="OK"});}
                 var payload=request["NETWORKDNS"]!.AsObject();var dns=State["NETWORKDNS_ALL"]["NETWORKDNS"]!.AsObject();
                 foreach(var name in new[]{"DYNAMICV4","DYNAMICV6"})dns[name]=payload[name]!.DeepClone();
@@ -49,6 +51,13 @@ internal static class SelfTests
         Assert(bridge.Preview.Contains("unreachable") && bridge.Preview.Contains("has not been verified"),"Bridge enable warning missing.");
         foreach(var body in new[]{"{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"DEVICEOPERMODE\":{\"MODE\":\"UNKNOWN\"}}}","{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"UPDATE\":{\"CHECKNOW\":\"CheckNowDownloadInstall\"}}}","{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"NETWORKMISC\":{\"ADMIN_PASSWORD\":\"x\"}}}"})
             Refuses(()=>Settings.ValidateEnvelope(body),"Unexpected modifying payload accepted.");
+        Settings.ValidateAction("OB_SOBA_STATE",new JsonObject{["SET_STATE"]="1"});
+        Settings.ValidateAction("TOPOLOGY_UPDATE",new JsonObject{["ENABLE"]="0"});
+        Settings.ValidateAction("AUTO_WOBA",new JsonObject{["ENABLE"]="1",["TIMEOUT"]="300"});
+        Refuses(()=>Settings.ValidateAction("AUTO_WOBA",new JsonObject{["ENABLE"]="1",["TIMEOUT"]="0"}),"Invalid pairing window accepted.");
+        Refuses(()=>Settings.ValidateAction("OB_SOBA_STATE",new JsonObject{["SET_STATE"]="2"}),"Invalid pairing state accepted.");
+        Refuses(()=>Settings.ValidateAction("TOPOLOGY_UPDATE",new JsonObject{["ENABLE"]="x"}),"Invalid topology toggle accepted.");
+        Refuses(()=>Settings.ValidateAction("AUTO_WOBA",new JsonObject{["ENABLE"]="1",["PASSCODE"]="x"}),"Unknown mesh field accepted.");
         var definition=Settings.Definitions.Single(d=>d.Container=="NETWORKDNS");var wire=new FakeWire();var baseline=wire.State["NETWORKDNS_ALL"]["NETWORKDNS"]!.AsObject();
         var change=Settings.Prepare(definition,"NETWORKDNS",baseline,new(){["DNSIPV4SERVERS"]="9.9.9.9,1.1.1.1"});
         var bodyNode=JsonNode.Parse(change.Body)!["REQUEST"]!["NETWORKDNS"]!;
@@ -78,6 +87,12 @@ internal static class SelfTests
         using(var client=new RouterClient(profile,lost))
         {
             bool unknown=false;try{await client.ApplyAsync(change);}catch(RouterException ex){unknown=ex.Message.Contains("unknown");}Assert(unknown && lost.Writes==1,"A lost save reply caused a retry or false success.");
+        }
+        var meshWire=new FakeWire();
+        using(var client=new RouterClient(profile,meshWire))
+        {
+            var started=await client.SendActionAsync("OB_SOBA_STATE",new JsonObject{["SET_STATE"]="1"});
+            Assert(started=="SUCCESS" && meshWire.Writes==1,"Simulated mesh pairing start failed.");
         }
         var wrong=new FakeWire();wrong.State["DEVICE_INFO_ALL"]["DEVICE_INFO"]!["SERIAL_KEY"]="WRONGSERIAL12";
         using(var client=new RouterClient(profile,wrong))
