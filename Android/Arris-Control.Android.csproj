@@ -19,7 +19,7 @@
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Core.cs;../Woba.cs;../WobaSelfTests.cs;../MeshTopology.cs;../MeshTopologySelfTests.cs;../FirmwareLookupCapture.cs;../FirmwareLookupCaptureSelfTests.cs;../WebUiExperiment.cs;../WebUiExperimentSelfTests.cs;../OfflineSetup.cs;../OfflineSetupSelfTests.cs;../Settings.cs;../RouterDiscovery.cs;../CloudAcquisition.cs;../CloudProtocol.cs;../CognitoCrypto.cs;../AcquisitionStore.cs;../SelfTests.cs;../CloudSelfTests.cs;../DiscoverySelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../Core.cs;../Woba.cs;../WobaSelfTests.cs;../MeshTopology.cs;../MeshTopologySelfTests.cs;../FirmwareLookupCapture.cs;../FirmwareLookupCaptureSelfTests.cs;../WebUiExperiment.cs;../WebUiExperimentSelfTests.cs;../OfflineSetup.cs;../OfflineSetupSelfTests.cs;../Settings.cs;../RouterDiscovery.cs;../CloudAcquisition.cs;../CloudProtocol.cs;../CognitoCrypto.cs;../AcquisitionStore.cs;../SelfTests.cs;../CloudSelfTests.cs;../DiscoverySelfTests.cs;../RootAccess.cs;../RouterClient.Root.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../RouterStatus.cs" Link="Shared/RouterStatus.cs" />
     <Compile Include="../SatelliteJoin.cs" Link="Shared/SatelliteJoin.cs" />
     <Compile Include="../OnboardingCompletion.cs;../OnboardingCompletionSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
