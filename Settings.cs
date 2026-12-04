@@ -322,6 +322,12 @@ internal static class Settings
                 throw new RouterException("Unsupported browser-interface request.");
             return;
         }
+        // Root settings page: only the two exact fixed RootAccess payloads are admitted here.
+        if(entry.Key=="WIFI_BH")
+        {
+            RootAccess.ValidateRootBody(body);
+            return;
+        }
         var def=Definitions.FirstOrDefault(d=>d.Container==entry.Key)??throw new RouterException("This operation is not available in this build.");
         if(entry.Value is not JsonObject fields || operation is not ("MODIFY" or "ADD" or "DELETE") || operation!="MODIFY" && !def.Collection)
             throw new RouterException("Unsupported settings operation.");

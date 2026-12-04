@@ -72,6 +72,7 @@ internal static class Catalog
     public static readonly Page[] Pages = [
         new("overview","Overview","Router status, firmware, Internet connection, and DNS.",["DEVICEOPERMODE_ALL","DEVICESTATUS_ALL","FIRMWARE_ALL","NETWORKDNS_ALL"]),
         new("mesh","Mesh and devices","Topology, connected devices, radio channels, and backhaul information.",["NETWORKMAP_ALL","HOSTS_ALL","LINKSPEEDBH_ALL","WIFI_BH_ALL","SPEEDTESTBH_ALL","WIFI_TRIBAND_ALL","HNC_CLIENT_STEERING_ALL","AUTO_WOBA_SAT_STATUS_ALL"]),
+        new("root","Root settings","Diagnostic root shell: enable telnet on port 2323, check its status, and read SoC temperatures from the mesh.",["WIFI_BH_ALL"]),
         new("wifi","Wi-Fi","Main and guest Wi-Fi settings. Saving Wi-Fi changes may disconnect this PC.",["WIFI_24G_ALL","WIFI_5G_ALL","WIFI_GUEST_24G_ALL","WIFI_GUEST_5G_ALL","WIFI_FH_BANDSTEERING_ALL","WIFI_FH_DFS_ALL","WIFI_FAST_LANE_ALL","WIFISETTINGSFEATURE_ALL"]),
         new("internet","Internet and DNS","DNS servers, WAN information, and IPv6 routing.",["NETWORKDNS_ALL","NETWORKIP_ALL","DEVICEOPERMODE_ALL","WANSTATICIPV4_ALL","WANDYNAMICIPV6_ALL","WANSTATICIPV6_ALL","WANLAG_ALL","WANSETTINGSFEATURE_ALL"]),
         new("lan","LAN and DHCP","DHCP addressing, leases, subnets, and UPnP.",["IPV4DHCPRANGE_ALL","IPV6DHCPRANGE_ALL","IPV4SUBNET_ALL","IPV6SUBNET_ALL","NETWORKMISC_ALL","LANSETTINGSFEATURE_ALL"]),

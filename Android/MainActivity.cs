@@ -1127,6 +1127,7 @@ public sealed partial class MainActivity : Activity
         if (currentPage.Id == "wifi") ShowWirelessControls(snapshot);
         if (currentPage.Id == "tools") ShowTools(snapshot);
         if (currentPage.Id == "mesh") ShowMesh(snapshot);
+        if (currentPage.Id == "root") { ShowRoot(snapshot); return; }
         if ((currentPage.Id is "overview" or "internet") && snapshot.Data.TryGetValue("DEVICEOPERMODE_ALL", out var modes) && modes["DEVICEOPERMODE"] is JsonObject mode)
         {
             var value = Catalog.Text(mode["MODE"]);
