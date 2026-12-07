@@ -162,9 +162,11 @@ public sealed partial class MainActivity : Activity
         public static readonly Color Muted = Color.Rgb(0xB0, 0xB0, 0xB0);
         public static readonly Color Accent = Color.Rgb(0xFF, 0xFF, 0xFF);
         public static readonly Color OnAccent = Color.Rgb(0x00, 0x00, 0x00);
-        public static readonly Color Success = Color.Rgb(0xFF, 0xFF, 0xFF);
-        public static readonly Color Warning = Color.Rgb(0xFF, 0xFF, 0xFF);
-        public static readonly Color Danger = Color.Rgb(0xFF, 0xFF, 0xFF);
+        // Status colours were all pure white, so a warning, a success and a danger button looked
+        // identical. These are legible on the black surface and carry the usual meaning.
+        public static readonly Color Success = Color.Rgb(0x3F, 0xB9, 0x50);
+        public static readonly Color Warning = Color.Rgb(0xE3, 0xB3, 0x41);
+        public static readonly Color Danger = Color.Rgb(0xF8, 0x51, 0x49);
     }
     enum Tone { Secondary, Primary, Danger }
     TextView Label(string text, int size = 15, bool heading = false, Color? color = null)
