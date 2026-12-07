@@ -1,189 +1,76 @@
 # Arris Control
 
-Native Windows and Android applications for local management of ARRIS SURFboard mAX
-routers. Uses regular setting forms, switches, dropdowns, and Save buttons,
-with a separate **Full settings** browser for all returned fields.
+An Android app for local management of ARRIS SURFboard mAX routers (W30/W31, hardware
+`WR11AXER1`, firmware `AXR.0814.240522.10`). It talks only to the router's own HTTPS API on
+port 50011 — no ARRIS cloud login, no telemetry, no third-party servers.
 
-Download **Arris-Control-win-x64.exe** from
-[Releases](https://github.com/HoodNewsSanaa/Arris-Control/releases).
-The release is a self-contained Windows x64 executable: no PowerShell,
-Android device, or separate .NET installation is needed to run it.
+## Install
 
-## Android APK
+Download the latest APK from the repository releases and install it. The app updates itself
+from the same release feed:
 
-Android previews are available from [Releases](https://github.com/HoodNewsSanaa/Arris-Control/releases). See [Android setup, build and limitations](Android/README.md). The Android app shares the local protocol/settings engine and uses Android Keystore encryption and explicit local-network routing.
+- **Updates** → **Check for updates now** (automatic checks run at most every six hours).
+- The APK is verified by SHA-256, package/version, minimum SDK, and the signing certificate
+  before installation. Updates only install over a build signed with the same permanent key.
 
-## Connect (Windows)
+Android 8.0 (API 26) or newer; a release build for `arm64-v8a` and `x86_64`.
 
-Use **Credentials** to acquire an existing router credential, import a saved
-JSON, choose a retained version from history, or open the credentials folder.
-The app also finds `.local-credentials` alongside it or in an ancestor directory.
+## What it does
 
-### Acquire through your ARRIS account
+Local management over the router's own API:
 
-Choose **Acquire from ARRIS account** and enter your current account email and
-password. The native client uses Cognito SRP, reads the existing account SSO
-credential and owned-device inventory, and decrypts the existing local login
-credential in memory. It does not reset passwords, register devices, or create
-a new password on the router. Select the exact device and its private LAN
-address; the client makes one local login, verifies the returned serial and
-protected mode, then saves a verified Windows credential JSON.
+- **Saved logins** — each router keeps its own encrypted admin login (Android Keystore) and
+  pinned certificate (SPKI + `CN=<MAC>`). Address changes are re-detected on the local
+  network; only a unique matching certificate and exact serial are accepted.
+- **WOBA** — inspect the router's onboarding API and, where the firmware allows it,
+  establish a local admin login without completing cloud onboarding. Read-only inspection
+  first; writes are reviewed and applied once.
+- **Onboarding completion** — finish setup locally on a router whose onboarding flag is
+  missing, through the firmware's own completion handlers. Success requires a fresh login
+  reporting completion; an acknowledgement alone is not success.
+- **Wi-Fi, DNS, LAN, DHCP, firewall, router mode** — reviewed, validated writes with
+  read-back verification. DNS servers can be entered while a family is on Automatic; the
+  same reviewed write switches it to Manual.
+- **Mesh and satellites** — node list, pairing window, automatic onboarding, backhaul
+  credentials and satellite provisioning over the local WOBA API.
+- **Diagnostics** — firmware/status reads, redacted WOBA report, root-shell diagnostics
+  (telnet on port 2323 and SoC temperatures, when the router permits).
+- **Firmware lookup capture** — capture the router's update check without installing.
 
-The protocol configuration is read statically from a local SURFboard Central
-4.3.5 APK/XAPK or its decompiled BuildConfig.java; Android is never installed
-or executed. A nearby existing analysis folder is detected automatically;
-otherwise select the APK/XAPK once. No proprietary app archive or app client
-secret is redistributed or embedded in this project's source/executable.
-The extracted configuration is cached encrypted for this Windows user.
+Every mutating action follows the same pattern: refresh the current state, re-check router
+identity and certificate pin, show exactly what will change, send one request, then read it
+back. Uncertain writes are never retried automatically.
 
-An acquired credential is preserved encrypted even before local verification,
-under `%LOCALAPPDATA%\ArrisControl\Credentials\Acquired`, explicitly marked
-unverified. **Load saved acquisition** can reload it without another cloud
-sign-in and try local verification later. An inventory mismatch or failed
-serial check cannot create a verified record. MFA and additional Cognito
-challenges are reported instead of guessed or bypassed. Account-password
-recovery and factory onboarding are not implemented.
+## Build and test
 
-### Credential retention
+Requires the .NET 10 SDK. The shared logic has no third-party dependencies.
 
-Verified/acquired/imported router credentials are retained as separate files
-under `%LOCALAPPDATA%\ArrisControl\Credentials`, with unique versions;
-older records are not overwritten or deleted. Successfully loaded credentials
-from outside that folder are copied into it. Use **Open credentials folder**
-or **Use a saved credential / history**. Protocol material is encrypted in
-the `Protocol` subfolder. Cloud-account passwords and session tokens are not
-stored. Every encrypted record is bound to the current Windows user/PC using
-DPAPI; simply copying a record to a different PC does not make it decryptable.
-Credentials and target-device identifiers are not included in releases.
+```sh
+# Portable tests (no Android workload, no router)
+dotnet run --project Tests/Arris-Control.Tests.csproj -c Release
 
-The app authenticates directly to the private router HTTPS API on port 50011,
-explicitly preserves its management session cookie, and checks the returned
-router serial. Normal router management sends no cloud requests. The Updates
-button optionally contacts GitHub; router access does not depend on that.
-
-## Settings and information
-
-- Overview: routing mode, firmware version, WAN state, and DNS.
-- Mesh and devices: expandable topology, radios, clients, and backhaul data.
-- Wi-Fi: main/guest names, optional password changes, guest enable state,
-  channel selection, and name broadcast where returned by the firmware.
-- Internet: IPv4/IPv6 DNS and routing/IPv6 mode.
-- LAN: IPv4/IPv6 DHCP ranges and lease times, subnet information, and UPnP.
-- Reservations/ports: add, edit, and remove address reservations and port rules.
-- Priority/QoS, parental-control enable state, device details, and status light.
-- Capabilities and the complete returned-field browser.
-
-Controls appear only for returned setting containers/fields. A firmware
-rejection remains visible; the app does not assume every endpoint in the
-multi-product API is implemented on every mAX model.
-
-**Save changes** re-reads the setting and device identity, checks for stale
-values, displays a change preview, and sends one update only after the user
-confirms. It then reads back the changed fields. An interrupted save is
-reported as unknown and is never automatically retried. Secret values are
-hidden in previews and the field browser; new Wi-Fi passwords use masked inputs.
-
-**Bypass (bridge) mode** is shown on Overview and Internet/DNS, with its current
-status and dedicated **Turn bypass ON** and **Turn bypass OFF** buttons.
-Enabling bypass requires confirmation of a warning about losing management
-access and potentially needing a physical reset. Unknown modes disable both buttons.
-The off button restores IPv4/IPv6 router mode only after a reviewed save and
-only if the local API is reachable. This is not a verified recovery method:
-local reachability/login while bridged was confirmed in one user test after
-an address change, but turning bypass off and WAN-disconnected operation remain
-unverified.
-
-The earlier Windows client verified local login and protected configuration
-reads on a W30-family mAX. Native protocol, payload, stale-update, privacy,
-UI, cloud-acquisition protocol, and update-replacement behavior have offline tests. Native live operation
-and setting writes still need user validation; no live changes were made to
-test this release. Complete app parity, parental profile/schedule editors,
-subnet migration, all radio/maintenance functions, and historical statistics
-remain ongoing work. This is an initial release, not a claim of full parity.
-Firmware downloading/extraction work is paused.
-
-## App updates
-
-Select **Updates** to check this repository's stable GitHub releases. The app
-accepts only a newer three-part release version and the fixed Windows asset
-name, verifies its advertised length, SHA-256 checksum, GitHub asset digest
-when present, PE header, and executable version. It limits redirects to
-GitHub's download hosts. No token or router credential is sent to GitHub.
-
-Installation requires a separate confirmation. A copy of the current app
-waits for the original process to close, rechecks hashes, replaces only the
-executable atomically, retains a `.previous` backup, and restarts the app.
-Router credentials and reports are not part of replacement. The executable
-directory must be writable by the current Windows user; no elevation is used.
-If a check/download fails, the existing application remains usable.
-
-The executable is not Authenticode-signed. Checksums/digests verify download
-integrity through the configured GitHub release, not an independent publisher
-signing identity. The full live update cycle between two published versions
-still needs validation; atomic replacement and policy checks run on fixtures.
-
-## Build
-
-Requires Windows and the .NET 10 SDK. No third-party NuGet packages are used.
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+# Android APK (requires the Android workload)
+dotnet workload install android
+dotnet publish Android/Arris-Control.Android.csproj -c Release -f net10.0-android
 ```
 
-`build.ps1` publishes a self-contained single-file executable, runs offline
-checks against that packaged executable, and writes the Windows asset plus
-`SHA256SUMS.txt` into `dist`. `-Offline` uses existing local runtime packs.
-No build/test accesses a router, signs in to a real cloud account, or decrypts
-a real user credential. Fictional DPAPI persistence fixtures run where the
-Windows profile permits it and explicitly report a skip otherwise. Static
-reference extraction was additionally checked against the user's owned XAPK
-without outputting its constants, saving configuration, or using Android.
+CI (`.github/workflows/android.yml`) runs the portable tests, builds the APK, signs it with
+the permanent key, launches it on an emulator for a smoke test, and publishes
+`android-preview-<run>` releases that the app's updater consumes.
 
-GitHub Actions builds/checks pushes to `main` and creates a release for the
-project's version if that tag is not already published. Increase the project
-version for subsequent releases. Workflow actions are pinned to commit hashes.
+## Layout
 
-This is an independent project, not an ARRIS/SURFboard product. Protocol
-mapping was derived from behavior and static API models; APKs, vendor firmware,
-user identifiers, credentials, and diagnostic responses are not redistributed.
+| Path | Contents |
+|---|---|
+| `Android/` | Android app: activities, updater, Bluetooth capture, smoke test |
+| `Tests/` | Portable test project (shared files linked in) |
+| root `*.cs` | Shared protocol, router client, settings model and offline self-tests |
+| `docs/` | Firmware notes, satellite pairing, offline setup, WOBA admin, audit |
 
-## Automatic local address discovery
+## Limitations
 
-On connection and refresh, the app checks the saved address against the selected
-router certificate. If unavailable, it searches private IPv4 addresses on connected
-Wi-Fi/Ethernet networks at port 50011 (32 probes at a time, up to 1024 addresses;
-large subnets are limited to the local /24). This sends TLS probes without credentials.
-Only a unique matching certificate is eligible for login. An authenticated exact
-serial and protected mode read are then required before selecting and saving the
-new address. Only the pinned router key is accepted (see Router certificate pinning).
-
-A new encrypted profile version retains the existing encrypted payload; older
-profiles are preserved. No cloud fallback or router setting writes are used for
-discovery. Discovery is automatic when a read reconnects after a mode/address
-change; settings writes are never retried. Private IPv4 networks reachable through
-connected Wi-Fi/Ethernet are supported. Other subnets, isolated clients, changing
-addresses during discovery, and unreachable management listeners may prevent it.
-Native live automatic reconnection still needs user validation.
-
-## Router certificate pinning
-
-The router's HTTPS certificate is self-signed, and its common name is simply the
-router MAC. Any device on the same network can read that name from the real router
-and put it in its own certificate, so a name check alone cannot tell the real router
-from an impostor. The app therefore pins the router's **public key**:
-
-- At the first successful local login (account acquisition or a manually entered
-  local credential), the app records the SHA-256 hash of the certificate's public
-  key. When you picked the address from a scan, the scanned key is required.
-- The pin is stored **inside** the encrypted credential (DPAPI on Windows, Android
-  Keystore on Android), never in the editable plaintext metadata. Changing
-  `RouterAddress` in a record cannot redirect a login.
-- Every later connection, address discovery probe and scan follow-up requires that
-  exact key. A different certificate fails TLS before any username or password is
-  sent.
-- Credentials saved before 0.4.0 / Android 0.2.0 have no pin. They connect only at
-  their saved (or entered) address, never by scanning, and are upgraded to a new
-  pinned version after the first successful login. The original record is kept.
-
-If a router's key genuinely changes (for example after a factory reset), its
-saved credential stops connecting; acquire the credential again.
+- W31 hardware has not been validated; the app is written against an inspected W30.
+- Some paths are mapped from inspected firmware and still need physical validation: offline
+  satellite provisioning, BLE onboarding writes, and the root-shell diagnostics.
+- Android builds cannot be produced without the Android workload; the portable tests cover
+  the shared logic offline.

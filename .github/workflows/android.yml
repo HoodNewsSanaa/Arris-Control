@@ -30,34 +30,7 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  windows-regression:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Disarm the one-shot scheduled build
-        if: github.event_name == 'schedule'
-        shell: pwsh
-        run: |
-          $path = '.github/workflows/android.yml'
-          $text = [IO.File]::ReadAllText($path)
-          $text = [regex]::Replace($text, "(?m)^  schedule:\r?\n    - cron: '[^']*'\r?\n", '')
-          [IO.File]::WriteAllText($path, $text)
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add $path
-          git commit -m 'ci: disarm the one-shot scheduled Android build'
-          git push
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
-        with:
-          dotnet-version: 10.0.x
-      - name: Build Windows app and run original packaged regressions
-        shell: pwsh
-        run: ./build.ps1
   apk:
-    needs: windows-regression
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -67,6 +40,21 @@ jobs:
       DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Disarm the one-shot scheduled build
+        if: github.event_name == 'schedule'
+        run: |
+          python3 - <<'PY'
+          import re
+          path = '.github/workflows/android.yml'
+          text = open(path, encoding='utf-8').read()
+          text = re.sub(r"(?m)^  schedule:\r?\n    - cron: '[^']*'\r?\n", '', text)
+          open(path, 'w', encoding='utf-8').write(text)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/workflows/android.yml
+          git commit -m 'ci: disarm the one-shot scheduled Android build'
+          git push
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: 10.0.x
