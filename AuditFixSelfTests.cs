@@ -48,11 +48,30 @@ internal static class AuditFixSelfTests
         Refuse(() => Settings.Validate(wifi.f, emoji), "A 40-emoji passphrase (160 UTF-8 bytes) was accepted.");
         Settings.Validate(wifi.f, "abcdefgh");
 
-        // An Automatic-mode DNS server edit must be refused, not silently dropped.
+        // Editing DNS servers while the family is Automatic switches it to Manual in the same
+        // reviewed write, instead of being silently dropped or refused.
         var dns = Settings.Definitions.Single(d => d.Container == "NETWORKDNS");
         var automatic = new JsonObject { ["DYNAMICV4"] = "1", ["DNSIPV4SERVERS"] = "0.0.0.0,0.0.0.0", ["DYNAMICV6"] = "1", ["DNSIPV6SERVERS"] = "::,::" };
-        Refuse(() => Settings.Prepare(dns, "NETWORKDNS", automatic, new() { ["DNSIPV4SERVERS"] = "9.9.9.9" }),
-            "A DNS server edit in Automatic mode was accepted (it would be written as 0.0.0.0).");
+        var dnsPlan = Settings.Prepare(dns, "NETWORKDNS", automatic, new() { ["DNSIPV4SERVERS"] = "9.9.9.9" });
+        var dnsBody = JsonNode.Parse(dnsPlan.Body)!["REQUEST"]!["NETWORKDNS"]!.AsObject();
+        Check(Catalog.Text(dnsBody["DYNAMICV4"]) == "0", "Entering DNS servers did not switch that family to Manual.");
+        Check(Catalog.Text(dnsBody["IPV4ADDRESS"]) == "9.9.9.9", "The reviewed DNS servers were not written.");
+        Check(Catalog.Text(dnsBody["IPV6ADDRESS"]) == "::,::", "Unedited IPv6 DNS settings changed.");
+        Check(dnsPlan.Preview.Contains("IPv4 DNS mode: Automatic → Manual", StringComparison.Ordinal), "The review did not show the Automatic → Manual change.");
+        Check(Catalog.Text(dnsPlan.Expected["DNSIPV4SERVERS"]) == "9.9.9.9", "The read-back expectation does not include the new DNS servers.");
+        Refuse(() => Settings.Prepare(dns, "NETWORKDNS", automatic, new() { ["DNSIPV4SERVERS"] = "" }),
+            "Clearing the DNS servers while Automatic was accepted.");
+        Refuse(() => Settings.Prepare(dns, "NETWORKDNS", automatic, new() { ["DYNAMICV4"] = "0" }),
+            "Switching to Manual without servers was accepted.");
+        Refuse(() => Settings.Prepare(dns, "NETWORKDNS", automatic, new() { ["DNSIPV4SERVERS"] = "bad.address" }),
+            "An invalid DNS address was accepted.");
+        var manual = automatic.DeepClone().AsObject();
+        manual["DYNAMICV4"] = "0";
+        manual["DNSIPV4SERVERS"] = "9.9.9.9,1.1.1.1";
+        var manualPlan = Settings.Prepare(dns, "NETWORKDNS", manual, new() { ["DNSIPV4SERVERS"] = "8.8.8.8, 8.8.4.4" });
+        var manualBody = JsonNode.Parse(manualPlan.Body)!["REQUEST"]!["NETWORKDNS"]!.AsObject();
+        Check(Catalog.Text(manualBody["IPV4ADDRESS"]) == "8.8.8.8,8.8.4.4", "Manual DNS servers were not normalised for the write.");
+        Check(!manualPlan.Preview.Contains("DNS mode: Automatic", StringComparison.Ordinal), "A mode change was shown for an already-Manual family.");
 
         // A malformed pending record must be reported as unreadable, not throw an unhandled type error.
         var folder = Path.Combine(Path.GetTempPath(), "arris-audit-" + Guid.NewGuid().ToString("N"));

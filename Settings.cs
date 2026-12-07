@@ -31,10 +31,13 @@ internal static class Settings
     public static readonly SettingDefinition[] Definitions=[
         new("AUTO_WOBA_SAT_STATUS_ALL","AUTO_WOBA","Local mesh discovery",[Toggle("ENABLE","Enable node discovery"),Text("TIMEOUT","Discovery timeout (seconds)","pairtimeout")],false,"Opens or closes the controller discovery window. This does not configure a satellite or prove it joined. Full offline pairing still needs hardware validation."),
         new("NETWORKDNS_ALL","NETWORKDNS","DNS servers",[
-            new("DYNAMICV4","IPv4 DNS mode","choice",[new("1","Automatic"),new("0","Manual")]),
-            Text("DNSIPV4SERVERS","IPv4 DNS servers","dns4"),
-            new("DYNAMICV6","IPv6 DNS mode","choice",[new("1","Automatic"),new("0","Manual")]),
-            Text("DNSIPV6SERVERS","IPv6 DNS servers","dns6")],false,"DNS changes affect how devices resolve Internet names.",["IPV4ADDRESS","IPV6ADDRESS"]),
+            new("DYNAMICV4","IPv4 DNS","choice",[new("1","Automatic (from the router)"),new("0","Manual (use the servers below)")],
+                "Automatic uses the DNS servers this router receives. Manual uses the two addresses you enter."),
+            Text("DNSIPV4SERVERS","IPv4 DNS servers","dns4","Up to two addresses separated by commas, for example 1.1.1.1, 8.8.8.8. Entering addresses switches IPv4 DNS to Manual."),
+            new("DYNAMICV6","IPv6 DNS","choice",[new("1","Automatic (from the router)"),new("0","Manual (use the servers below)")],
+                "Automatic uses the DNS servers this router receives. Manual uses the two addresses you enter."),
+            Text("DNSIPV6SERVERS","IPv6 DNS servers","dns6","Up to two addresses separated by commas, for example 2606:4700:4700::1111, 2606:4700:4700::1001. Entering addresses switches IPv6 DNS to Manual.")],
+            false,"Automatic uses the DNS servers the router receives over DHCP. Manual uses the addresses you enter (up to two per family). Changing DNS affects how every device on this network resolves names.",["IPV4ADDRESS","IPV6ADDRESS"]),
         new("NETWORKMISC_ALL","NETWORKMISC","UPnP",[Toggle("UPNP_ENABLE","Allow automatic port mappings")]),
         new("DEVICEOPERMODE_ALL","DEVICEOPERMODE","Routing and IPv6",[
             new("MODE","Routing mode","choice",[new("DUAL","Router mode · IPv4 and IPv6"),new("IPV4ONLY","Router mode · IPv4 only"),new("BRIDGE","Bypass (bridge) mode")])],false,"Routing changes can interrupt connectivity."),
@@ -236,19 +239,34 @@ internal static class Settings
             if(Regex.IsMatch(Catalog.Text(payload[secret]),"^[*•]+$"))payload.Remove(secret);
         if(container=="NETWORKDNS")foreach(var family in new[]{"4","6"})
         {
-            var mode=Catalog.Text(payload["DYNAMICV"+family]);var servers="DNSIPV"+family+"SERVERS";
+            var modeKey="DYNAMICV"+family;var servers="DNSIPV"+family+"SERVERS";
+            var mode=Catalog.Text(payload[modeKey]);
+            if(mode is not ("0" or "1"))throw new RouterException("The router did not return a recognized DNS mode. Refresh before changing DNS.");
+            var editedServers=edits.ContainsKey(servers);
+            var entries=Catalog.Text(payload[servers]).Split(',').Select(s=>s.Trim())
+                .Where(s=>s.Length>0 && s!="0.0.0.0" && s!="::").ToArray();
+            if(editedServers && entries.Length==0)
+                throw new RouterException("Enter one or two IPv"+family+" DNS servers, or leave IPv"+family+" DNS Automatic." +
+                    (family=="4"?" For example 1.1.1.1, 8.8.8.8.":" For example 2606:4700:4700::1111."));
+            // Typing servers while Automatic is the normal thing to do; make it one reviewed
+            // change that switches that family to Manual instead of refusing the edit.
+            if(mode=="1" && entries.Length>0)
+            {
+                payload[modeKey]="0";
+                expected[modeKey]="0";
+                changes.Add("IPv"+family+" DNS mode: Automatic → Manual");
+                mode="0";
+            }
             if(mode=="0")
             {
-                var entries=Catalog.Text(payload[servers]).Split(',').Select(s=>s.Trim()).Where(s=>s.Length>0).ToArray();
-                if(entries.Length is <1 or >2)throw new RouterException("Enter one or two IPv"+family+" DNS servers.");
-                foreach(var entry in entries)CheckIp(entry,family=="4"?AddressFamily.InterNetwork:AddressFamily.InterNetworkV6,"IPv"+family+" DNS address");
+                if(entries.Length is <1 or >2)
+                    throw new RouterException("Enter one or two IPv"+family+" DNS servers before switching to Manual" +
+                        (family=="4"?" (for example 1.1.1.1, 8.8.8.8).":" (for example 2606:4700:4700::1111)."));
+                foreach(var entry in entries)CheckIp(entry,family=="4"?AddressFamily.InterNetwork:AddressFamily.InterNetworkV6,"IPv"+family+" DNS server");
                 payload[servers]=string.Join(',',entries);
                 if(expected.ContainsKey(servers))expected[servers]=payload[servers]!.DeepClone();
+                else expected[servers]=payload[servers]!.DeepClone();
             }
-            else if(mode is not ("0" or "1"))throw new RouterException("The router did not return a recognized DNS mode. Refresh before changing DNS.");
-            // A reviewed server edit must not be silently dropped: in Automatic mode the firmware
-            // takes 0.0.0.0 here, so refuse the edit instead of writing something the user did not review.
-            else if(expected.ContainsKey(servers))throw new RouterException("Switch IPv"+family+" DNS to Manual before entering DNS servers.");
             // APK DNSConfigurationPresenter writes IPV4ADDRESS/IPV6ADDRESS;
             // DNSIPV4SERVERS/DNSIPV6SERVERS are the read-back fields.
             payload["IPV"+family+"ADDRESS"]=mode=="1" ? (family=="4"?"0.0.0.0,0.0.0.0":"::,::") : payload[servers]!.DeepClone();

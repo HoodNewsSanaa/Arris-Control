@@ -1302,8 +1302,12 @@ public sealed partial class MainActivity : Activity
             }
             else
             {
-                var input = Input(editor, field.Label, field.Kind == "password" ? "" : old, field.Kind == "password");
+                var dnsFamily = field.Kind == "dns4" ? "4" : field.Kind == "dns6" ? "6" : null;
+                var automaticDns = dnsFamily is not null && Catalog.Text(section.Baseline["DYNAMICV" + dnsFamily]) == "1";
+                var initial = field.Kind == "password" ? "" : automaticDns ? "" : old;
+                var input = Input(editor, field.Label, initial, field.Kind == "password");
                 input.TextChanged += (_, _) => dirty = true; getters[field.Key] = () => input.Text ?? "";
+                if (automaticDns) editor.AddView(Label("Automatic right now · the router supplies these. Type addresses to switch this family to Manual.", 12));
                 if (field.Hint.Length > 0) editor.AddView(Label(field.Hint, 12));
             }
         }
