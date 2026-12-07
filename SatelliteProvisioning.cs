@@ -31,7 +31,10 @@ internal sealed record SatelliteConfig(
     string LcaPassword,
     string StompUrl = "",
     string EndpointId = "",
-    string ProfileSyncTimeout = "0")
+    string ProfileSyncTimeout = "0",
+    // Read from the satellite (OB_PHYACCSSHASH_ALL) and echoed back; the firmware checks it. Filled in
+    // by the provisioning session, not by the user, so Validate() does not require it.
+    string PhyAccessHash = "")
 {
     public override string ToString() => "Satellite configuration (passwords withheld)";
 }
@@ -93,10 +96,18 @@ internal static class SatelliteProvisioning
         ValidateOptional(config);
     }
 
+    /// <summary>The physical-access hash the satellite reported; the firmware rejects the write without it.</summary>
+    static void ValidatePhyAccessHash(string hash)
+    {
+        if (hash.Length is < 1 or > 512 || hash.Any(c => c < 32 || c > 126))
+            throw new RouterException("The satellite's physical access hash is missing or malformed; it cannot be provisioned without it.");
+    }
+
     /// <summary>Exact MODIFY/OB_SAT_CONFIGURATION envelope the firmware parses.</summary>
     public static string BuildBody(SatelliteConfig config)
     {
         Validate(config);
+        ValidatePhyAccessHash(config.PhyAccessHash);
         return new JsonObject
         {
             ["REQUEST"] = new JsonObject
@@ -111,6 +122,7 @@ internal static class SatelliteProvisioning
                     ["PROFILE_SYNC_TIMEOUT"] = config.ProfileSyncTimeout,
                     ["BACKHAUL_SSID"] = config.BackhaulSsid,
                     ["BACKHAUL_PASSWORD"] = config.BackhaulPassword,
+                    ["PHY_ACCESS_HASH"] = config.PhyAccessHash,
                     ["DEVICE_MODE"] = DeviceModeExtender,
                 },
             },
@@ -118,7 +130,7 @@ internal static class SatelliteProvisioning
     }
 
     /// <summary>
-    /// Re-checks a body on the way out: exactly one component, exactly the eight firmware fields,
+    /// Re-checks a body on the way out: exactly one component, exactly the nine firmware fields,
     /// no extra keys, and a mode that can only be EXTENDER.
     /// </summary>
     public static void ValidateBody(string body)
@@ -126,7 +138,7 @@ internal static class SatelliteProvisioning
         var root = JsonNode.Parse(body) as JsonObject;
         var request = root?["REQUEST"] as JsonObject;
         var values = request?[Component] as JsonObject;
-        if (root?.Count != 1 || request?.Count != 2 || values?.Count != 8)
+        if (root?.Count != 1 || request?.Count != 2 || values?.Count != 9)
             throw new RouterException("Only the reviewed satellite configuration request is permitted here.");
         if (Catalog.Text(request?["OPERTYPE"]) != "MODIFY")
             throw new RouterException("Only the reviewed satellite configuration request is permitted here.");
@@ -148,6 +160,7 @@ internal static class SatelliteProvisioning
             Required("STOMP_URL"),
             Required("ENDPOINT_ID"),
             Required("PROFILE_SYNC_TIMEOUT")));
+        ValidatePhyAccessHash(Required("PHY_ACCESS_HASH"));
     }
 
     /// <summary>

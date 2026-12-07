@@ -15,7 +15,10 @@ internal static class WobaProtocol
         ["OB_WANSTATUS_ALL"]=("OB_WANSTATUS",["WAN_STATUS"]),
         ["OB_SWUPDATESTATUS_ALL"]=("OB_SWUPDATESTATUS",["UPGRADE_STATUS","CURRENT_VERSION","UPGRADE_VERSION","PROGRESS_PERCENTAGE"]),
         ["OB_DEVICESTATUS_ALL"]=("OB_DEVICESTATUS",["MAINAP_STATE","NUM_SATELLITES"]),
-        ["OB_POSTRESET_SETTINGS_ALL"]=("OB_POSTRESET_SETTINGS",["FH_ADVERTISEMENT","FHADVERTISEMENT"])
+        ["OB_POSTRESET_SETTINGS_ALL"]=("OB_POSTRESET_SETTINGS",["FH_ADVERTISEMENT","FHADVERTISEMENT"]),
+        // The satellite's physical-access hash. The official app reads this and echoes it back in the
+        // OB_SAT_CONFIGURATION write (PHY_ACCESS_HASH) as the proof-of-local-access the firmware checks.
+        ["OB_PHYACCSSHASH_ALL"]=("OB_PHYACCSSHASH",["PHYSICAL_ACCESS_HASH"])
     };
     public static string ReadPath(string key)=>Reads.ContainsKey(key)?"/woba_getData?key="+key:throw new RouterException("Unsupported onboarding query.");
     public static bool Allows(string path,string? body)=>body is null?Reads.Keys.Any(k=>path==ReadPath(k)):path is Login or Set;
@@ -173,7 +176,19 @@ internal sealed class WobaSession : IDisposable
         if (Interlocked.Exchange(ref used,1)!=0)
             throw new RouterException("This onboarding attempt is closed. Inspect the satellite again before another attempt.");
         token.ThrowIfCancellationRequested();
-        var body=SatelliteProvisioning.BuildBody(config);
+        // Read the satellite's own physical-access hash and echo it back in the write, exactly as
+        // the official app does. The firmware checks it as proof the phone is locally present; without
+        // it the OB_SAT_CONFIGURATION write is refused, which is why pairing silently failed before.
+        string hash;
+        try
+        {
+            var read=WobaProtocol.Project("OB_PHYACCSSHASH_ALL",await wire.SendAsync(WobaProtocol.ReadPath("OB_PHYACCSSHASH_ALL"),null,token));
+            hash=Catalog.Text(read["OB_PHYACCSSHASH"]?["PHYSICAL_ACCESS_HASH"]);
+        }
+        catch(RouterException ex)
+        {throw new RouterException("Could not read the satellite's physical access hash, which onboarding requires ("+(ex.Code.Length>0?ex.Code:ex.Message)+"). Nothing was written.",ex.Code);}
+        if(hash.Length==0)throw new RouterException("The satellite did not report a physical access hash, so it cannot be provisioned. Re-inspect it and try again. Nothing was written.");
+        var body=SatelliteProvisioning.BuildBody(config with{PhyAccessHash=hash});
         SatelliteProvisioning.ValidateBody(body);
         try
         {

@@ -32,6 +32,9 @@ internal static class SatelliteProvisioningSelfTests
         public Task<JsonObject> SendAsync(string path, string? body = null, CancellationToken token = default)
         {
             token.ThrowIfCancellationRequested();
+            // The provisioning session reads the satellite's physical-access hash before the write.
+            if (path == WobaProtocol.ReadPath("OB_PHYACCSSHASH_ALL"))
+                return Task.FromResult(new JsonObject { ["STATUS"] = "OK", ["OB_PHYACCSSHASH"] = new JsonObject { ["PHYSICAL_ACCESS_HASH"] = "FICTIONALHASH0001" } });
             if (path != WobaProtocol.Set) throw new RouterException("Unexpected path " + path);
             Writes++;
             WobaProtocol.ValidateBody(body!);
@@ -50,19 +53,24 @@ internal static class SatelliteProvisioningSelfTests
 
     public static Task RunAsync()
     {
-        // Exact envelope: one component, eight firmware fields, EXTENDER only.
-        var body = SatelliteProvisioning.BuildBody(Config);
+        // Exact envelope: one component, nine firmware fields (incl. the physical-access hash), EXTENDER only.
+        var body = SatelliteProvisioning.BuildBody(Config with { PhyAccessHash = "FICTIONALHASH0001" });
         var component = (JsonNode.Parse(body) as JsonObject)?["REQUEST"]?[SatelliteProvisioning.Component] as JsonObject;
         Check(component is not null, "The satellite body is missing its component.");
-        Check(component!.Count == 8, "The satellite body must carry exactly the eight firmware fields.");
+        Check(component!.Count == 9, "The satellite body must carry exactly the nine firmware fields.");
         Check(Catalog.Text(component["DEVICE_MODE"]) == "EXTENDER", "The satellite body must request EXTENDER.");
         Check(Catalog.Text(component["BACKHAUL_SSID"]) == "ARRISBH-FICTIONAL0001", "The backhaul name was not carried.");
+        Check(Catalog.Text(component["PHY_ACCESS_HASH"]) == "FICTIONALHASH0001", "The physical-access hash was not carried in the write.");
         Check(Catalog.Text(component["PROFILE_SYNC_TIMEOUT"]) == "0", "The default profile-sync timeout was not carried.");
         SatelliteProvisioning.ValidateBody(body);
+
+        // The hash is mandatory in the built body: a config without it is refused.
+        Refuse(() => SatelliteProvisioning.BuildBody(Config), "A body without the physical-access hash was built.");
 
         // Tampered bodies are refused, so the transport allowlist admits only this shape.
         Refuse(() => SatelliteProvisioning.ValidateBody(body.Replace("\"EXTENDER\"", "\"MAINAP\"")), "A non-EXTENDER role was accepted.");
         Refuse(() => SatelliteProvisioning.ValidateBody(body.Replace("\"admin\"", "\"admin\",\"EXTRA\":\"x\"")), "An extra field was accepted.");
+        Refuse(() => SatelliteProvisioning.ValidateBody(body.Replace(",\"PHY_ACCESS_HASH\":\"FICTIONALHASH0001\"", "")), "A body missing the physical-access hash was accepted.");
         Refuse(() => SatelliteProvisioning.ValidateBody("{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"OB_LCAINFO\":{}}}"), "An unrelated body passed satellite validation.");
 
         // Field validation.

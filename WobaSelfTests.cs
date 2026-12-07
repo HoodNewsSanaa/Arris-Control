@@ -30,6 +30,7 @@ internal static class WobaSelfTests
                 "OB_WANSTATUS_ALL"=>Obj("""{"OB_WANSTATUS":{"WAN_STATUS":"Down"}}"""),
                 "OB_DEVICESTATUS_ALL"=>Obj("""{"OB_DEVICESTATUS":{"MAINAP_STATE":"Waiting","NUM_SATELLITES":"0"}}"""),
                 "OB_POSTRESET_SETTINGS_ALL"=>throw new RouterException("Unsupported","InvalidOption"),
+                "OB_PHYACCSSHASH_ALL"=>Obj("""{"OB_PHYACCSSHASH":{"PHYSICAL_ACCESS_HASH":"FICTIONALHASH0001"}}"""),
                 _=>throw new InvalidOperationException("Unexpected WOBA request "+path)
             });
         }
@@ -38,8 +39,10 @@ internal static class WobaSelfTests
     public static async Task RunAsync()
     {
         var credential=new RouterCredential("admin","FictionalStrongPassword123!");
-        foreach(var path in new[]{"/setData","/getData?key=DEVICE_INFO_ALL","/woba_getData?key=OB_PHYACCSSHASH_ALL","/woba_getData?key=OB_FHWIFI_ALL"})
+        foreach(var path in new[]{"/setData","/getData?key=DEVICE_INFO_ALL","/woba_getData?key=OB_FHWIFI_ALL"})
             Check(!WobaProtocol.Allows(path,null),"WOBA transport admitted an unrelated/secret read.");
+        // The physical-access-hash read is required for satellite provisioning, so it is now allowed.
+        Check(WobaProtocol.Allows("/woba_getData?key=OB_PHYACCSSHASH_ALL",null),"The physical-access-hash read must be permitted for provisioning.");
         Check(!WobaProtocol.Allows("/woba_getData?key=OB_DEVICEINFO_ALL&key=UPDATE_ALL",null),"WOBA query smuggling accepted.");
         foreach(var body in new[]{"{}","{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"OB_RESET\":{}}}","{\"REQUEST\":{\"OPERTYPE\":\"MODIFY\",\"OB_LCAINFO\":{\"LCA_USERNAME\":\"admin\",\"LCA_PASSWORD\":\"short\"}}}"})
         {var refused=false;try{WobaProtocol.ValidateBody(body);}catch(RouterException){refused=true;}Check(refused,"Unreviewed WOBA body admitted.");}
