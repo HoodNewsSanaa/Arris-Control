@@ -88,9 +88,11 @@ internal static class OnboardingCompletionSelfTests
             "Stopped/unknown onboarding process was shown as running.");
 
         // No-Bluetooth completion path (TURNOFFOBA): works when the onboarding agent is stopped.
-        var mainap = before with { Mode = "MAINAP", BluetoothService = "0" };
-        Check(LocalWifiCompletionPlan.Unavailable(mainap) is null, "A stopped Bluetooth agent blocked the no-BLE completion path.");
-        Check(LocalCompletionPlan.Unavailable(mainap) is not null, "The BLE completion path accepted a stopped onboarding agent.");
+        // Mode here is the routing mode (DUAL/BRIDGE/IPV4ONLY), not the WOBA onboarding role.
+        var wifiState = before with { Mode = "DUAL", BluetoothService = "0" };
+        Check(LocalWifiCompletionPlan.Unavailable(wifiState) is null, "A stopped Bluetooth agent blocked the no-BLE completion path.");
+        Check(LocalWifiCompletionPlan.Unavailable(wifiState with { Mode = "BRIDGE" }) is null, "The no-BLE completion path rejected a bridge-mode router.");
+        Check(LocalCompletionPlan.Unavailable(wifiState) is not null, "The BLE completion path accepted a stopped onboarding agent.");
         Settings.ValidateEnvelope(LocalWifiCompletionPlan.Body);
         foreach (var body in new[]
         {
@@ -102,21 +104,21 @@ internal static class OnboardingCompletionSelfTests
             """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":{"OFFWIFI":"1"},"IPADDRESS":"192.168.7.2"}}"""
         }) await Refuse(() => { Settings.ValidateEnvelope(body); return Task.CompletedTask; });
         Check(!WobaProtocol.Allows("/setData", LocalWifiCompletionPlan.Body), "No-BLE completion entered the WOBA transport.");
-        foreach (var scenario in new[] { "onboarding", "unknown-flag", "complete", "bridge", "W61", "firmware", "hardware", "pin", "address", "booting", "busy" })
+        foreach (var scenario in new[] { "unknown-flag", "complete", "W61", "firmware", "hardware", "pin", "address", "booting", "busy" })
         {
             var bad = scenario switch
             {
-                "onboarding" => mainap with { Mode = "ONBOARDING" },
-                "unknown-flag" => mainap with { Onboarding = "" },
-                "complete" => mainap with { Onboarding = "0" },
-                "bridge" => mainap with { Mode = "BRIDGE" },
-                "W61" => mainap with { Model = "W61" },
-                "firmware" => mainap with { Firmware = "other" },
-                "hardware" => mainap with { Hardware = "other" },
-                "pin" => mainap with { Pin = "" },
-                "address" => mainap with { Router = mainap.Router with { Address = "8.8.8.8" } },
-                "booting" => mainap with { Booting = "1" },
-                _ => mainap with { Updating = "1" }
+                "onboarding" => wifiState with { Mode = "ONBOARDING" },
+                "unknown-flag" => wifiState with { Onboarding = "" },
+                "complete" => wifiState with { Onboarding = "0" },
+                "bridge" => wifiState with { Mode = "BRIDGE" },
+                "W61" => wifiState with { Model = "W61" },
+                "firmware" => wifiState with { Firmware = "other" },
+                "hardware" => wifiState with { Hardware = "other" },
+                "pin" => wifiState with { Pin = "" },
+                "address" => wifiState with { Router = wifiState.Router with { Address = "8.8.8.8" } },
+                "booting" => wifiState with { Booting = "1" },
+                _ => wifiState with { Updating = "1" }
             };
             Check(LocalWifiCompletionPlan.Unavailable(bad) is not null, "A guard accepted the no-BLE completion path: " + scenario);
             await Refuse(() => { LocalWifiCompletionPlan.Prepare(bad); return Task.CompletedTask; });
@@ -124,19 +126,19 @@ internal static class OnboardingCompletionSelfTests
         foreach (var outcome in new[] { "complete", "unchanged", "unknown", "lost", "read-failed", "wrong-after", "mode-after" })
         {
             var reads = 0; var writes = 0;
-            var plan = LocalWifiCompletionPlan.Prepare(mainap);
+            var plan = LocalWifiCompletionPlan.Prepare(wifiState);
             Task<LocalOnboardingState> Read(CancellationToken token)
             {
                 reads++;
-                if (reads == 1) return Task.FromResult(mainap);
+                if (reads == 1) return Task.FromResult(wifiState);
                 if (outcome == "read-failed") throw new IOException("Fictional disconnected interface.");
                 return Task.FromResult(outcome switch
                 {
-                    "complete" => mainap with { Onboarding = "0" },
-                    "unknown" => mainap with { Onboarding = "" },
-                    "wrong-after" => mainap with { Router = mainap.Router with { Serial = "OTHERROUTER1" } },
-                    "mode-after" => mainap with { Onboarding = "0", Mode = "DUAL" },
-                    _ => mainap
+                    "complete" => wifiState with { Onboarding = "0" },
+                    "unknown" => wifiState with { Onboarding = "" },
+                    "wrong-after" => wifiState with { Router = wifiState.Router with { Serial = "OTHERROUTER1" } },
+                    "mode-after" => wifiState with { Onboarding = "0", Mode = "BRIDGE" },
+                    _ => wifiState
                 });
             }
             var result = await plan.ApplyAsync(Read, (body, _) =>

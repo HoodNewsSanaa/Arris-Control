@@ -67,6 +67,8 @@ public sealed partial class MainActivity
             }, Tone.Primary);
             card.AddView(Label("Writes the onboarding-complete marker and turns off the onboarding Wi-Fi. Routing mode, network names, passwords and mesh membership stay unchanged, and no reboot is needed. Success requires a fresh login reporting onboarding complete; the router's acknowledgement alone is not success.", 12, color: Palette.Muted));
         }
+        else if (reason is not null && wifiReason is not null && state.Onboarding == "1")
+            card.AddView(Label("Local completion without Bluetooth is unavailable: " + wifiReason, 12, color: Palette.Muted));
         Action(card, "Recheck flags and local login", () => ShowLocalOnboarding(client!.Record));
         Action(card, "Open normal router settings", () => Connect(client!.Record));
         Action(card, "Back to connections", BackToStart);

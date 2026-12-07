@@ -108,8 +108,6 @@ internal sealed class LocalWifiCompletionPlan
     {
         if (state.Onboarding == "0") return "The router already reports onboarding complete. No completion request is needed.";
         if (state.Onboarding != "1") return "The router did not return a recognized onboarding flag. Completion is unavailable; normal administration can continue.";
-        // This path only runs from the normal admin API and is meant for a unit already acting as MAINAP.
-        if (state.Mode != "MAINAP") return "This local completion path is limited to a router whose routing mode is MAINAP.";
         if (state.Model is not ("W30" or "W31") || state.Hardware != "WR11AXER1" || state.Firmware != "AXR.0814.240522.10")
             return "Local completion is limited to the inspected W3x hardware and firmware. This router can still be managed normally.";
         if (!CertificatePin.IsValid(state.Pin) || !CredentialStore.IsPrivate(state.Router.Address)) return "A verified, pinned local admin connection is required.";
