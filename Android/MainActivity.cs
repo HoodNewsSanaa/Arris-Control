@@ -1088,9 +1088,33 @@ public sealed partial class MainActivity : Activity
         GetSharedPreferences("connection", FileCreationMode.Private)!.Edit()!.PutString("address", client.Record.Address)!.PutString("serial", client.Record.Serial)!.Apply();
         currentPage = Catalog.Pages[0]; ShowRouter(); await Read();
     }
+    // A persistent, horizontally scrollable row of section chips pinned under the header, so every
+    // section is one tap away and the current one is always visible. Replaces the modal chooser.
+    void AddSectionBar()
+    {
+        var scroller = new HorizontalScrollView(this); scroller.HorizontalScrollBarEnabled = false; scroller.SetClipToPadding(false);
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        foreach (var page in Catalog.Pages)
+        {
+            var current = page == currentPage;
+            var chip = new Button(this) { Text = page.Name, TextSize = 14 };
+            chip.SetAllCaps(false); chip.StateListAnimator = null;
+            chip.SetTextColor(current ? Palette.Text : Palette.Muted);
+            chip.SetTypeface(Android.Graphics.Typeface.Create("sans-serif-medium", Android.Graphics.TypefaceStyle.Normal), Android.Graphics.TypefaceStyle.Normal);
+            chip.Background = Surface(16, current ? Color.Argb(30, 255, 255, 255) : Palette.Surface, current ? Palette.Accent : Palette.SurfaceStroke, current ? 2 : 1);
+            chip.SetPadding(Dp(18), Dp(8), Dp(18), Dp(8)); chip.SetMinHeight(Dp(46)); chip.SetMinWidth(0); chip.SetMinimumWidth(0);
+            if (!current) chip.Click += async (_, _) => { if (!busy && await Discard()) { currentPage = page; dirty = false; ShowRouter(); await Read(); } };
+            buttons.Add(chip);
+            row.AddView(chip, new LinearLayout.LayoutParams(-2, -2) { RightMargin = Dp(8) });
+        }
+        scroller.AddView(row);
+        // root's children after Shell end with the scrolling content; insert the bar just above it.
+        root.AddView(scroller, root.ChildCount - 1, new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(4), BottomMargin = Dp(4) });
+    }
     void ShowRouter()
     {
         Shell(currentPage.Name);
+        AddSectionBar();
         backAction = async () =>
         {
             if (!await Discard()) return;
@@ -1105,12 +1129,6 @@ public sealed partial class MainActivity : Activity
         routerSessionStatus = Label("", 13, color: Palette.Muted);
         navigation.AddView(routerSessionStatus);
         UpdateRouterSessionStatus();
-        Action(navigation, "Change section  ⌄", async () =>
-        {
-            var selected = await Choose("Router settings", Catalog.Pages.Select(p => p.Name).ToArray());
-            if (selected < 0 || Catalog.Pages[selected] == currentPage || !await Discard()) return;
-            currentPage = Catalog.Pages[selected]; dirty = false; ShowRouter(); await Read();
-        });
         var bottom = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         root.AddView(bottom);
         var refresh = Action(bottom, "Refresh", async () => { if (await Discard()) { dirty = false; ShowRouter(); await Read(); } }, Tone.Primary);
