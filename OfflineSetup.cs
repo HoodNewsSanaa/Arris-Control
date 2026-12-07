@@ -196,7 +196,10 @@ internal static class OfflineSetupStore
             if(draft.Source=="WOBA" && (!CredentialStore.IsPrivate(draft.Address)||!CertificatePin.IsValid(draft.Credential.CertificatePin)))throw new RouterException("Invalid WOBA recovery address or certificate pin.");
             return draft;
         }
-        catch (Exception ex) when (ex is CryptographicException or JsonException or FormatException or KeyNotFoundException)
+        // A hand-edited or truncated record must fail as one unreadable file, not as an
+        // unhandled InvalidOperationException/ArgumentException from a mistyped JSON member.
+        catch (Exception ex) when (ex is CryptographicException or JsonException or FormatException or KeyNotFoundException
+            or InvalidOperationException or ArgumentException or OverflowException)
         { throw new RouterException("This installation could not open the pending offline login."); }
         finally { if (plain is not null) CryptographicOperations.ZeroMemory(plain); }
     }

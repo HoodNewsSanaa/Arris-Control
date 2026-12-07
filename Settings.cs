@@ -163,7 +163,7 @@ internal static class Settings
     public static bool VerifyValues(JsonObject? actual,JsonObject expected)=>actual is not null && expected.All(kv=>
     {
         var value=Catalog.Text(actual[kv.Key]??(kv.Key=="DISPLAY" ? actual["LED_DISPLAY"]:null));
-        if(Catalog.Secret.IsMatch(kv.Key) && (value.Length==0 || Regex.IsMatch(value,"^[*•]+$")))return false;
+        if(Catalog.IsSecret(kv.Key) && (value.Length==0 || Regex.IsMatch(value,"^[*•]+$")))return false;
         if(ToggleKey(kv.Key) && TryToggle(value,out var a) && TryToggle(Catalog.Text(kv.Value),out var b))return a==b;
         return value.Trim().Equals(Catalog.Text(kv.Value).Trim(),kv.Key=="MACADDRESS" ? StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
     });
@@ -171,14 +171,14 @@ internal static class Settings
     {
         var node=response[container];return node is JsonArray a ? a.OfType<JsonObject>().FirstOrDefault(o=>VerifyValues(o,expected)) : node as JsonObject;
     }
-    static void Validate(SettingField field,string value)
+    internal static void Validate(SettingField field,string value)
     {
         if(value.Any(c=>char.IsControl(c)))throw new RouterException(field.Label+" contains control characters.");
         if(value.Length>256)throw new RouterException(field.Label+" is too long.");
         if(field.Kind=="choice" && !(field.Choices?.Any(c=>c.Value==value)??false))throw new RouterException("Choose a valid "+field.Label.ToLowerInvariant()+".");
         if(field.Kind=="toggle" && value is not ("0" or "1"))throw new RouterException("Choose on or off for "+field.Label.ToLowerInvariant()+".");
         if(field.Kind=="ssid" && (Encoding.UTF8.GetByteCount(value) is <1 or >32))throw new RouterException("A Wi-Fi name must contain 1–32 UTF-8 bytes.");
-        if(field.Kind=="password" && !(value.Length is >=8 and <=63 || Regex.IsMatch(value,"^[A-Fa-f0-9]{64}$")))throw new RouterException("Use an 8–63 character Wi-Fi password or a 64-digit hexadecimal key.");
+        if(field.Kind=="password" && !(Encoding.UTF8.GetByteCount(value) is >=8 and <=63 || Regex.IsMatch(value,"^[A-Fa-f0-9]{64}$")))throw new RouterException("Use 8–63 bytes (UTF-8) for a Wi-Fi password, or a 64-digit hexadecimal key.");
         if(field.Kind is "ipv4" or "ipv6")CheckIp(value,field.Kind=="ipv4"?AddressFamily.InterNetwork:AddressFamily.InterNetworkV6,field.Label);
         if(field.Kind=="mac" && !Regex.IsMatch(value,"^(?:[A-Fa-f0-9]{2}:){5}[A-Fa-f0-9]{2}$"))throw new RouterException("Use a MAC address such as 00:11:22:33:44:55.");
         if(field.Kind=="percent" && !(int.TryParse(value,out var percent) && percent is >=0 and <=100))throw new RouterException(field.Label+" must be between 0 and 100.");
@@ -228,11 +228,11 @@ internal static class Settings
             var wireValue=field.Kind=="toggle" && container is ("WIFI_FH_DFS" or "WIFI_FH_BANDSTEERING")
                 ? value=="1"?"true":"false":value;
             payload[field.Key]=wireValue;expected[field.Key]=wireValue;
-            var old=Catalog.Secret.IsMatch(field.Key) ? "[hidden]":Catalog.Text(before[field.Key]);
-            changes.Add(field.Label+": "+(operation=="ADD"?"":old+" → ")+(Catalog.Secret.IsMatch(field.Key)?"[new password]":value));
+            var old=Catalog.IsSecret(field.Key) ? "[hidden]":Catalog.Text(before[field.Key]);
+            changes.Add(field.Label+": "+(operation=="ADD"?"":old+" → ")+(Catalog.IsSecret(field.Key)?"[new password]":value));
         }
         // Never resend a masked password as if it were the actual Wi-Fi key.
-        foreach(var secret in payload.Where(kv=>Catalog.Secret.IsMatch(kv.Key)).Select(kv=>kv.Key).ToArray())
+        foreach(var secret in payload.Where(kv=>Catalog.IsSecret(kv.Key)).Select(kv=>kv.Key).ToArray())
             if(Regex.IsMatch(Catalog.Text(payload[secret]),"^[*•]+$"))payload.Remove(secret);
         if(container=="NETWORKDNS")foreach(var family in new[]{"4","6"})
         {
@@ -246,6 +246,9 @@ internal static class Settings
                 if(expected.ContainsKey(servers))expected[servers]=payload[servers]!.DeepClone();
             }
             else if(mode is not ("0" or "1"))throw new RouterException("The router did not return a recognized DNS mode. Refresh before changing DNS.");
+            // A reviewed server edit must not be silently dropped: in Automatic mode the firmware
+            // takes 0.0.0.0 here, so refuse the edit instead of writing something the user did not review.
+            else if(expected.ContainsKey(servers))throw new RouterException("Switch IPv"+family+" DNS to Manual before entering DNS servers.");
             // APK DNSConfigurationPresenter writes IPV4ADDRESS/IPV6ADDRESS;
             // DNSIPV4SERVERS/DNSIPV6SERVERS are the read-back fields.
             payload["IPV"+family+"ADDRESS"]=mode=="1" ? (family=="4"?"0.0.0.0,0.0.0.0":"::,::") : payload[servers]!.DeepClone();
@@ -322,15 +325,22 @@ internal static class Settings
                 throw new RouterException("Unsupported browser-interface request.");
             return;
         }
-#if ANDROID
-        // Root settings page: only the two exact fixed RootAccess payloads are admitted here.
-        // (RootAccess.cs is only compiled into the Android project.)
         if(entry.Key=="WIFI_BH")
         {
-            RootAccess.ValidateRootBody(body);
+#if ANDROID
+            // Root settings page: the fixed RootAccess driver payload keeps its own validator.
+            if(entry.Value is JsonObject driverPayload && driverPayload["WLSET"] is not null)
+            {
+                RootAccess.ValidateRootBody(body);
+                return;
+            }
+#endif
+            // Otherwise this is the reviewed backhaul credential write (name + password only).
+            if(operation!="MODIFY" || entry.Value is not JsonObject backhaul)
+                throw new RouterException("Unsupported backhaul request.");
+            BackhaulCredentials.ValidateBody(backhaul);
             return;
         }
-#endif
         var def=Definitions.FirstOrDefault(d=>d.Container==entry.Key)??throw new RouterException("This operation is not available in this build.");
         if(entry.Value is not JsonObject fields || operation is not ("MODIFY" or "ADD" or "DELETE") || operation!="MODIFY" && !def.Collection)
             throw new RouterException("Unsupported settings operation.");

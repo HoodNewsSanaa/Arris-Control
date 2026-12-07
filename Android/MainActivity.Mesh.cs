@@ -97,6 +97,24 @@ public sealed partial class MainActivity
         StatusRow(intro, "Controller onboarding", RouterStatus.Onboarding(client.OnboardingStatus, "Normal local login"));
         StatusRow(intro, "Controller onboarding service", RouterStatus.BluetoothService(client.BluetoothServiceStatus, "Normal local login"));
         intro.AddView(Label("The controller uses Wi-Fi/Ethernet administration throughout. Its Bluetooth service does not need to advertise. The phone uses Bluetooth only to inspect the new satellite. An incomplete controller flag does not block these inspection/discovery controls; pairing on that firmware state remains unverified.",14));
+        var backhaul = Card("Backhaul credentials for the new node",
+            "Re-publishes the controller's hidden mesh backhaul with a network name and password you choose, using the router's own local API. Use the same values when configuring the satellite. This replaces the current backhaul name/key: satellites already joined with the old key stop connecting until they are provisioned again, and the backhaul radio restarts briefly.");
+        var backhaulSsid = Input(backhaul, "Backhaul network name (1–32 characters)");
+        var backhaulPass = Input(backhaul, "Backhaul password (8–63 characters)", secret: true);
+        Action(backhaul, "Set the controller's backhaul to these credentials", async () =>
+        {
+            var ssid = backhaulSsid.Text?.Trim() ?? "";
+            var pass = backhaulPass.Text ?? "";
+            BackhaulCredentials.Validate(ssid, pass);
+            if (!await Confirm("Replace the controller's backhaul credentials?",
+                "Controller: " + controller.Address + "\nBackhaul name: " + ssid +
+                "\n\nThe hidden mesh backhaul is re-published with this name and password. Any satellite joined with the old key stops connecting until it is provisioned again. The backhaul radio restarts briefly. One write is attempted; the router masks the passphrase, so a satellite joining is what confirms the key.",
+                "Set backhaul once")) return;
+            var result = await client!.SetBackhaulCredentialsAsync(ssid, pass, lifetime.Token);
+            backhaulPass.Text = "";
+            status.Text = result;
+            await Message("Backhaul credentials", result);
+        }, Tone.Danger);
         Action(intro,"1 · Inspect the new satellite over Bluetooth",async()=>
         {
             var device = await PickBleDevice();

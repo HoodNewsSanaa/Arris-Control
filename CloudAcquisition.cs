@@ -142,7 +142,7 @@ internal static class CloudAcquisition
         if(node is JsonObject obj)
         {
             yield return obj;
-            foreach(var kv in obj.Where(kv=>!Catalog.Secret.IsMatch(kv.Key)))foreach(var child in Objects(kv.Value,depth+1))yield return child;
+            foreach(var kv in obj.Where(kv=>!Catalog.IsSecret(kv.Key)))foreach(var child in Objects(kv.Value,depth+1))yield return child;
         }
         else if(node is JsonArray array)foreach(var item in array.Take(2000))foreach(var child in Objects(item,depth+1))yield return child;
         else if(node is JsonValue val && val.TryGetValue<string>(out var text) && text.Length<2*1024*1024 && (text.TrimStart().StartsWith('{')||text.TrimStart().StartsWith('[')))

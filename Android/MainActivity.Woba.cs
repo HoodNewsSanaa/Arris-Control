@@ -128,6 +128,27 @@ public sealed partial class MainActivity
                 }
             },Tone.Primary);
         }
+        if (inspection.Role is "EXTENDER" or "ONBOARDING")
+        {
+            var pairing=Card("Use this unit as a mesh satellite","Configures this unit with the controller's backhaul network, a local admin login and the EXTENDER role through the firmware's own OB_SAT_CONFIGURATION write. The backhaul name and password here must match what the controller broadcasts; check the controller's backhaul settings first.");
+            var ssid=Input(pairing,"Controller backhaul network name");
+            var psk=Input(pairing,"Controller backhaul password",secret:true);
+            var satelliteUser=Input(pairing,"Satellite local admin username","admin");
+            var satellitePass=Input(pairing,"Satellite local admin password (12–64 characters)",secret:true);
+            Action(pairing,"Configure this unit as a satellite",async()=>
+            {
+                var config=new SatelliteConfig(ssid.Text?.Trim()??"",psk.Text??"",satelliteUser.Text?.Trim()??"",satellitePass.Text??"");
+                SatelliteProvisioning.Validate(config);
+                if(!await Confirm("Configure this unit as a satellite?",
+                    "Unit: "+inspection.Device+"\nRole now: "+inspection.Role+"\nFirmware: "+inspection.Firmware+
+                    "\n\nThis writes the controller's backhaul credentials and a new local admin login, then switches this unit to EXTENDER and restarts its Wi-Fi. One write is attempted; the reply may be FAILURE even on success, so verify the unit afterwards.","Configure once")) return;
+                var result=await ManagementWoba(endpoint).ConfigureSatelliteAsync(config,lifetime.Token);
+                satellitePass.Text="";psk.Text="";
+                status.Text=result.State==SatelliteApplyState.Accepted?"Satellite configuration accepted.":"Satellite configuration unverified — check the unit's role.";
+                await Message("Satellite configuration",result.Detail+"\n\nReported status: "+result.Status);
+            },Tone.Primary);
+            pairing.AddView(Label("After configuring, refresh the inspection: a working satellite reports role EXTENDER and then appears in the controller's mesh view with an active backhaul. The controller's automatic-onboarding window is not required for this write.",12,color:Palette.Muted));
+        }
         AddWobaCompletion(endpoint,inspection);
         Action(content,"Refresh WOBA inspection",async()=>
         {

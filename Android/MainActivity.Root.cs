@@ -6,6 +6,26 @@ namespace ArrisControl;
 
 public sealed partial class MainActivity
 {
+    /// <summary>
+    /// Background port probe with its own error handling. A connected-but-silent shell now answers
+    /// the probe itself, so a closed port and a wedged shell are both reported instead of "checking…".
+    /// </summary>
+    async Task CheckRootPortAsync(Android.Widget.TextView label, string host)
+    {
+        try
+        {
+            var open = await RootAccess.IsRootOpenAsync(host, lifetime.Token);
+            if (IsDestroyed) return;
+            label.Text = open
+                ? "Port " + RootAccess.ShellPort + " is open — root shell available at telnet " + host + ":" + RootAccess.ShellPort
+                : "Port " + RootAccess.ShellPort + " is closed or not answering. Tap “Enable root shell” to start it.";
+        }
+        catch (Exception ex) when (ex is RouterException or OperationCanceledException or System.IO.IOException or System.Net.Sockets.SocketException)
+        {
+            if (!IsDestroyed) label.Text = "Could not check port " + RootAccess.ShellPort + ": " + ex.Message;
+        }
+    }
+
     void ShowRoot(Snapshot snapshot)
     {
         var record = client!.Record;
@@ -16,13 +36,9 @@ public sealed partial class MainActivity
             "Starts the diagnostic telnet shell (root, no password) on port " + RootAccess.ShellPort +
             " of the selected unit through the documented WIFI_BH driver command. The backhaul radio is briefly moved to channel 100 during the change and restored automatically. Do not unplug the unit while it runs.");
         shell.AddView(statusLabel);
-        _ = Run(async () =>
-        {
-            var open = await RootAccess.IsRootOpenAsync(record.Address, lifetime.Token);
-            statusLabel.Text = open
-                ? "Port " + RootAccess.ShellPort + " is open — root shell available at telnet " + record.Address + ":" + RootAccess.ShellPort
-                : "Port " + RootAccess.ShellPort + " is closed. Tap “Enable root shell” to start it.";
-        });
+        // Not routed through Run(): ShowRoot is itself reached from a Run() action, so Run() would
+        // return immediately on the busy flag and the probe would never start.
+        _ = CheckRootPortAsync(statusLabel, record.Address);
         Action(shell, "Enable root shell", async () =>
         {
             if (!await Confirm("Enable the root shell?",

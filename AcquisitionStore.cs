@@ -37,7 +37,9 @@ internal static class AcquisitionStore
             if(preserve && !Path.GetFullPath(file).StartsWith(Path.GetFullPath(Folder)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))Save(acquired);
             return acquired;
         }
-        catch(Exception ex) when(ex is CryptographicException or JsonException or FormatException or KeyNotFoundException or IOException)
+        // A malformed member type must surface as one unreadable record, not an unhandled exception.
+        catch(Exception ex) when(ex is CryptographicException or JsonException or FormatException or KeyNotFoundException or IOException
+            or InvalidOperationException or ArgumentException or OverflowException)
         {throw new RouterException("This device could not load this acquisition record for the current user. No network request was sent.");}
         finally{if(plain is not null)CryptographicOperations.ZeroMemory(plain);}
     }

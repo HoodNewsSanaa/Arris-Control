@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -85,7 +86,22 @@ internal static class Catalog
         Diagnostics.Page
     ];
     public static readonly HashSet<string> ReadKeys = Pages.SelectMany(p => p.Keys).Concat(Diagnostics.AccessKeys).ToHashSet(StringComparer.Ordinal);
-    public static readonly Regex Secret = new("password|passwd|passphrase|psk|secret|token|credential|authorization|private.?key|sso.?key|wpa.*key|wep.*key|(^|_)pin($|_)|(^|_)key($|_)",RegexOptions.IgnoreCase);
+    // Bounded quantifiers: ".*" between two literals is quadratic on a pathological property name,
+    // and property names come from the router's JSON. The timeout is a second line of defence.
+    public static readonly Regex Secret = new("password|passwd|passphrase|psk|secret|token|credential|authorization|private.?key|sso.?key|wpa[^_]{0,40}key|wep[^_]{0,40}key|(^|_)pin($|_)|(^|_)key($|_)",RegexOptions.IgnoreCase,TimeSpan.FromMilliseconds(250));
+    /// <summary>True when a name must never be displayed. Fails closed if matching times out.</summary>
+    public static bool IsSecret(string? name)
+    {
+        if(string.IsNullOrEmpty(name))return false;
+        try{return Secret.IsMatch(name);}
+        catch(RegexMatchTimeoutException){return true;}
+    }
+    /// <summary>Router-controlled status text, made safe for the UI and the shareable report.</summary>
+    public static string SafeStatus(string? status)
+    {
+        var text=(status??"").Trim();
+        return Regex.IsMatch(text,"^[A-Za-z][A-Za-z0-9_. -]{0,79}$")?text:"unrecognized";
+    }
     public static string Text(JsonNode? value) => value is JsonValue v && v.TryGetValue<string>(out var s) ? s : value?.ToJsonString() ?? "";
     public static List<FieldRow> Flatten(JsonNode node, string source)
     {
@@ -93,7 +109,7 @@ internal static class Catalog
         void Visit(JsonNode? n, string path, string leaf, int depth)
         {
             if (depth > 24 || rows.Count >= 5000) return;
-            if (Secret.IsMatch(leaf)) {rows.Add(new(path,"[hidden]",source));return;}
+            if (IsSecret(leaf)) {rows.Add(new(path,"[hidden]",source));return;}
             if (n is JsonObject o)
             {
                 foreach (var kv in o) if (!(path == "" && kv.Key == "STATUS"))
@@ -132,7 +148,8 @@ internal static class CredentialStore
         if (Catalog.Text(r["Format"])!="ARRIS-LocalCredential" || Catalog.Text(r["Version"])!="1" ||
             !Regex.IsMatch(serial,"^[A-Z0-9]{12,24}$") || !Regex.IsMatch(mac,"^[A-F0-9]{12}$") || !IsPrivate(address))
             throw new RouterException("Unsupported credential format or router address.");
-        var created=DateTimeOffset.TryParse(Catalog.Text(r["CreatedAtUTC"]),out var timestamp)?timestamp:new DateTimeOffset(File.GetLastWriteTimeUtc(path));
+        // ISO-8601 round-trip text must not be re-interpreted in the device calendar (e.g. th-TH).
+        var created=DateTimeOffset.TryParse(Catalog.Text(r["CreatedAtUTC"]),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out var timestamp)?timestamp:new DateTimeOffset(File.GetLastWriteTimeUtc(path));
         return new(path,serial,mac,address,created);
     }
     public static List<CredentialRecord> Find(bool history=false)
@@ -294,7 +311,10 @@ internal sealed class LocalWire : IRouterWire
         JsonObject? response;
         try{response=JsonNode.Parse(body)?["RESPONSE"] as JsonObject;}catch(JsonException){throw new RouterException("Router returned an unexpected response.");}
         var status=Catalog.Text(response?["STATUS"]);
-        if(response is null || !(status=="OK" || login && status=="Login-OK" || write && status=="SUCCESS"))throw new RouterException("Router status: "+(Regex.IsMatch(status,"^[A-Za-z][A-Za-z0-9_. -]{0,79}$")?status:"unrecognized"),status);
+        // The status is router-controlled text that ends up in the UI and the shareable report, so
+        // the sanitised form is used for both the message and the recorded code.
+        var safe=Catalog.SafeStatus(status);
+        if(response is null || !(status=="OK" || login && status=="Login-OK" || write && status=="SUCCESS"))throw new RouterException("Router status: "+safe,safe);
         return response;
     }
     public void Dispose()=>client.Dispose();
@@ -460,6 +480,28 @@ internal sealed partial class RouterClient : IDisposable
         catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException)
         {throw new RouterException("The request was sent, but its result is unknown. Refresh before trying again; it was not retried.");}
     }
+    /// <summary>
+    /// Sets the controller's mesh backhaul name/passphrase to the owner's own Wi-Fi credentials
+    /// (the firmware's setPrimaryBHSSIDs operation) and verifies the name by reading it back.
+    /// The firmware masks the passphrase, so the key is confirmed by a satellite joining, not by
+    /// this read. Exactly one write; a lost reply is never retried.
+    /// </summary>
+    public async Task<string> SetBackhaulCredentialsAsync(string ssid,string password,CancellationToken token=default)
+    {
+        var body=BackhaulCredentials.BuildBody(ssid,password);
+        Settings.ValidateEnvelope(body);
+        await ConnectAsync(token);await VerifyIdentityAsync(token);
+        try{await wire.SendAsync("/setData",body,token);}
+        catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException)
+        {throw new RouterException("The backhaul change was sent, but its result is unknown. Reconnect and check the mesh before another attempt; it was not retried.");}
+        string actual;
+        try{actual=BackhaulCredentials.ReadName(await ReadAsync("WIFI_BH_ALL",token));}
+        catch(Exception ex) when(ex is RouterException or HttpRequestException or TaskCanceledException)
+        {return "The backhaul credentials were sent, but the read-back failed. The passphrase is masked, so confirm a satellite can join before another attempt.";}
+        return actual==ssid
+            ? "Backhaul name and password saved; the name was verified by reading it back. The passphrase is masked, so a satellite joining is what confirms the key."
+            : "The router accepted the change, but the backhaul name did not read back as requested. Refresh before another attempt.";
+    }
     public void Dispose()=>wire.Dispose();
 }
 
@@ -499,13 +541,15 @@ internal static class Diagnostics
     /// <summary>Describes one value without revealing anything identifying.</summary>
     internal static string Value(string field,string value)
     {
-        if(Catalog.Secret.IsMatch(field))return "[hidden]";
+        if(Catalog.IsSecret(field))return "[hidden]";
         if(value.Length==0)return "(empty)";
+        // A firmware/build version can look like a dotted quad (e.g. 1.2.3.4); keep it readable
+        // before the address heuristics run, otherwise the report loses the version it exists to show.
+        if(Regex.IsMatch(field,"MODEL|VERSION",RegexOptions.IgnoreCase) && Regex.IsMatch(value,"^[A-Za-z0-9_.+ -]{1,40}$"))return value;
         if(value.Split(',').All(v=>Ipv4.IsMatch(v.Trim())))return value.Contains(',')?"<ipv4 list>":"<ipv4>";
         if(value.Contains(':') && value.Split(',').All(v=>IPAddress.TryParse(v.Trim(),out var ip) && ip.AddressFamily==AddressFamily.InterNetworkV6))
             return value.Contains(',')?"<ipv6 list>":"<ipv6>";
         if(Mac.IsMatch(value))return "<mac>";
-        if(Regex.IsMatch(field,"MODEL|VERSION",RegexOptions.IgnoreCase) && Regex.IsMatch(value,"^[A-Za-z0-9_.+ -]{1,40}$"))return value;
         if(Personal.IsMatch(field))return $"<text, {value.Length} chars>";
         if(Regex.IsMatch(value,"^[A-Za-z0-9_.+-]{1,20}$"))return value;
         return $"<text, {value.Length} chars>";
@@ -519,7 +563,7 @@ internal static class Diagnostics
             if(lines.Count>=MaxLinesPerKey || depth>12)return;
             // A secret may be an object/array instead of a scalar. Suppress its
             // entire subtree before inspecting descendants such as 'value'.
-            if(Catalog.Secret.IsMatch(leaf)){lines.Add(path+" = [hidden]");return;}
+            if(Catalog.IsSecret(leaf)){lines.Add(path+" = [hidden]");return;}
             if((n is JsonObject or JsonArray) && Personal.IsMatch(leaf))
             {lines.Add(path+" = [identifying value withheld]");return;}
             if(n is JsonObject o)
@@ -548,7 +592,7 @@ internal static class Diagnostics
         }
         var sb=new StringBuilder();
         var title=snapshot.Page.Id==AccessPage.Id?"software access diagnostics":"diagnostics";
-        sb.AppendLine($"Arris Control {title} · {platform} {version} · {snapshot.Time:yyyy-MM-dd HH:mm}");
+        sb.AppendLine($"Arris Control {title} · {platform} {version} · {snapshot.Time.ToString("yyyy-MM-dd HH:mm",CultureInfo.InvariantCulture)}");
         sb.AppendLine($"Router model {Pick("DEVICE_INFO_ALL","MODEL")} · firmware {Pick("FIRMWARE_ALL","VERSION")} · mode {Pick("DEVICEOPERMODE_ALL","^MODE$")}");
         sb.AppendLine($"{snapshot.Reads.Count(r=>r.Readable)}/{snapshot.Reads.Count} endpoints answered · read-only, nothing was changed");
         foreach(var read in snapshot.Reads)

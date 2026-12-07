@@ -63,6 +63,12 @@ internal static class WobaProtocol
     }
     public static void ValidateBody(string body)
     {
+        // Satellite provisioning is a separate, exactly-specified write (see SatelliteProvisioning).
+        if ((JsonNode.Parse(body) as JsonObject)?["REQUEST"]?[SatelliteProvisioning.Component] is not null)
+        {
+            SatelliteProvisioning.ValidateBody(body);
+            return;
+        }
         var root=JsonNode.Parse(body) as JsonObject;var req=root?["REQUEST"] as JsonObject;var values=req?["OB_LCAINFO"] as JsonObject;
         if(root?.Count!=1||req?.Count!=2||Catalog.Text(req?["OPERTYPE"])!="MODIFY"||values?.Count!=2 ||
             values["LCA_USERNAME"] is not JsonValue user||!user.TryGetValue<string>(out var username)||
@@ -105,8 +111,13 @@ internal sealed class WobaSession : IDisposable
         {
             token.ThrowIfCancellationRequested();Progress?.Invoke("Reading local onboarding: "+key+"…");
             try{data[key]=WobaProtocol.Project(key,await wire.SendAsync(WobaProtocol.ReadPath(key),null,token));reads.Add(new(key,200,"OK",DateTimeOffset.UtcNow,true));}
-            catch(RouterException ex) when(ex.Code is "InvalidOption" or "InvalidModel" or "FAILURE" or "ERROR")
-            {reads.Add(new(key,null,ex.Code,DateTimeOffset.UtcNow,false));}
+            // One unsupported or failing optional read must not discard the identity/role/firmware
+            // already collected, so every router status is recorded instead of aborting the sweep.
+            catch(RouterException ex)
+            {
+                reads.Add(new(key,null,Catalog.SafeStatus(ex.Code.Length>0?ex.Code:ex.Message),DateTimeOffset.UtcNow,false));
+                if(ex.Code=="SessionTimeout")break;
+            }
         }
         JsonNode? Value(string key,string container)=>data.GetValueOrDefault(key)?[container];
         var identity=Value("OB_DEVICEINFO_ALL","OB_DEVICEINFO");var caps=Value("OB_CAPABILITIES_ALL","CAPABILITIES");
@@ -148,6 +159,34 @@ internal sealed class WobaSession : IDisposable
         catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException or RouterException)
         {throw new RouterException("One WOBA admin-setup request was attempted; its result is unverified. The pending recovery credential was retained. Try verifying the new local login before repeating setup. No write was retried.");}
         return path;
+    }
+    /// <summary>
+    /// Provisions this unit as a mesh satellite (OB_SAT_CONFIGURATION). This is the firmware's own
+    /// onboarding write: it stores the controller's backhaul name/password, a local admin credential
+    /// and the EXTENDER role on the satellite. The reply is reported as unverified when the firmware
+    /// answers FAILURE, because that handler's success test is broken and returns FAILURE even after
+    /// every write succeeds — re-inspect the device mode (EXTENDER) and check the controller's mesh
+    /// view to confirm. One attempt per inspection; never retried automatically.
+    /// </summary>
+    public async Task<SatelliteApplyResult> ConfigureSatelliteAsync(SatelliteConfig config,CancellationToken token)
+    {
+        if (Interlocked.Exchange(ref used,1)!=0)
+            throw new RouterException("This onboarding attempt is closed. Inspect the satellite again before another attempt.");
+        token.ThrowIfCancellationRequested();
+        var body=SatelliteProvisioning.BuildBody(config);
+        SatelliteProvisioning.ValidateBody(body);
+        try
+        {
+            await wire.SendAsync(WobaProtocol.Set,body,token);
+            return SatelliteProvisioning.Interpret("SUCCESS");
+        }
+        catch (RouterException ex) when (ex.Code is "FAILURE" or "InvalidDeviceMode" or "InvalidOption")
+        {
+            // Firmware answers FAILURE even on success (unassigned $ratSetResult in the handler);
+            // InvalidDeviceMode/InvalidOption mean it refused before writing. Both are reported,
+            // never swallowed.
+            return SatelliteProvisioning.Interpret(ex.Code);
+        }
     }
     public void Dispose()=>wire.Dispose();
 }

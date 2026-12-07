@@ -279,6 +279,7 @@ public sealed partial class MainActivity : Activity
     }
     async Task<int> Choose(string title, string[] items)
     {
+        if (IsFinishing || IsDestroyed) return -1;
         var answer = new TaskCompletionSource<int>();
         var dialog = new AlertDialog.Builder(this)!.SetTitle(title)!
             .SetAdapter(new TouchChoices(this, items), (_, args) => answer.TrySetResult(args.Which))!
@@ -388,6 +389,8 @@ public sealed partial class MainActivity : Activity
     }
     Task<bool> Confirm(string title, string body, string accept = "Apply change")
     {
+        // A dialog on a finishing activity throws WindowManager.BadTokenException.
+        if (IsFinishing || IsDestroyed) return Task.FromResult(false);
         var answer = new TaskCompletionSource<bool>();
         var dialog = new AlertDialog.Builder(this)!.SetTitle(title)!.SetMessage(body)!
             .SetPositiveButton(accept, (_, _) => answer.TrySetResult(true))!
@@ -396,6 +399,7 @@ public sealed partial class MainActivity : Activity
     }
     Task Message(string title, string text)
     {
+        if (IsFinishing || IsDestroyed) return Task.CompletedTask;
         var done = new TaskCompletionSource();
         var dialog = new AlertDialog.Builder(this)!.SetTitle(title)!.SetMessage(text)!
             .SetPositiveButton("OK", (_, _) => done.TrySetResult())!.Create()!;
@@ -488,7 +492,7 @@ public sealed partial class MainActivity : Activity
             var credential = new RouterCredential(user.Text.Trim(), pass.Text); pass.Text = "";
             var target=address.Text!.Trim(); AndroidNetwork.UseLocal(); CheckScanNetwork(); status.Text="Verifying the local login and reading router identity…";
             var record=await LocalAdminAccess.LoginAndSaveAsync(target,credential,lifetime.Token,scannedPins.GetValueOrDefault(target));
-            acquired=null; await Connect(record);
+            await Connect(record); acquired=null;
     }
     async Task ScanRouters()
     {
@@ -1044,7 +1048,7 @@ public sealed partial class MainActivity : Activity
         }
         status.Text = "Found it at " + match[0].Address + ". Verifying…";
         var record = await CloudAcquisition.VerifyAndSaveAsync(acquired!, device, match[0].Address, lifetime.Token, match[0].Pin);
-        acquired = null; await Connect(record);
+        await Connect(record); acquired = null;
     }
 
     void ShowDevices()
@@ -1064,7 +1068,7 @@ public sealed partial class MainActivity : Activity
         status.Text = "Verifying the selected router locally…"; AndroidNetwork.UseLocal();
         var target = address.Text!.Trim();
         var record = await CloudAcquisition.VerifyAndSaveAsync(acquired!, device, target, lifetime.Token, scannedPins.GetValueOrDefault(target));
-        acquired = null; await Connect(record);
+        await Connect(record); acquired = null;
     }
 
     string? AddressOverride() => addressEdited && !string.IsNullOrWhiteSpace(address?.Text) ? address.Text!.Trim() : null;
