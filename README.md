@@ -1,6 +1,6 @@
 # Arris Control
 
-A native Windows application for local management of ARRIS SURFboard mAX
+Native Windows and Android applications for local management of ARRIS SURFboard mAX
 routers. Uses regular setting forms, switches, dropdowns, and Save buttons,
 with a separate **Full settings** browser for all returned fields.
 
@@ -9,7 +9,11 @@ Download **Arris-Control-win-x64.exe** from
 The release is a self-contained Windows x64 executable: no PowerShell,
 Android device, or separate .NET installation is needed to run it.
 
-## Connect
+## Android APK
+
+Android previews are available from [Releases](https://github.com/HoodNewsSanaa/Arris-Control/releases). See [Android setup, build and limitations](Android/README.md). The Android app shares the local protocol/settings engine and uses Android Keystore encryption and explicit local-network routing.
+
+## Connect (Windows)
 
 Use **Credentials** to acquire an existing router credential, import a saved
 JSON, choose a retained version from history, or open the credentials folder.
@@ -60,8 +64,7 @@ button optionally contacts GitHub; router access does not depend on that.
 ## Settings and information
 
 - Overview: routing mode, firmware version, WAN state, and DNS.
-- Mesh and devices: expandable topology, radios, clients, backhaul data, mesh-node
-  status, and a pairing window for adding a node without the phone app.
+- Mesh and devices: expandable topology, radios, clients, and backhaul data.
 - Wi-Fi: main/guest names, optional password changes, guest enable state,
   channel selection, and name broadcast where returned by the firmware.
 - Internet: IPv4/IPv6 DNS and routing/IPv6 mode.
@@ -89,31 +92,6 @@ only if the local API is reachable. This is not a verified recovery method:
 local reachability/login while bridged was confirmed in one user test after
 an address change, but turning bypass off and WAN-disconnected operation remain
 unverified.
-
-## Mesh nodes
-
-**Mesh and devices** lists the nodes the router reports (serial, model,
-WAN/backhaul MAC addresses, and firmware-reported node state) and can open a
-pairing window without the phone app:
-
-- **Add a mesh node** enables automatic onboarding (`AUTO_WOBA`) and signals the
-  router's satellite onboarding agent (`OB_SOBA_STATE`) for a chosen 30–3600
-  second window. Put the new node into pairing mode first; the dialog then polls
-  the router every few seconds and reports when a new node appears.
-- **Stop pairing window** closes the window early.
-- **Turn fast topology updates on/off** maps to `TOPOLOGY_UPDATE` and appears
-  only when the firmware reports the feature state (read from `CAPABILITIES_ALL`).
-
-Every mesh action is a single reviewed request: a confirmation dialog precedes
-it, no request is retried, values are validated against the firmware's accepted
-fields, and the result is shown in the status line. Bluetooth pairing through the
-phone app is not replaced; without it the new node must support router-driven
-automatic onboarding. Node removal and per-node settings are not exposed by this
-firmware's local API and are not offered.
-
-These paths were derived from the device's own local API and PHP handler source
-(`AUTO_WOBA`, `OB_SOBA_STATE`, `TOPOLOGY_UPDATE`, `AUTO_WOBA_SAT_STATUS_ALL`).
-Live add-node behavior still needs validation on real hardware.
 
 The earlier Windows client verified local login and protected configuration
 reads on a W30-family mAX. Native protocol, payload, stale-update, privacy,
@@ -177,7 +155,7 @@ Wi-Fi/Ethernet networks at port 50011 (32 probes at a time, up to 1024 addresses
 large subnets are limited to the local /24). This sends TLS probes without credentials.
 Only a unique matching certificate is eligible for login. An authenticated exact
 serial and protected mode read are then required before selecting and saving the
-new address. Certificate CN matching is a consistency check, not public-PKI proof.
+new address. Only the pinned router key is accepted (see Router certificate pinning).
 
 A new encrypted profile version retains the existing encrypted payload; older
 profiles are preserved. No cloud fallback or router setting writes are used for
@@ -186,3 +164,26 @@ change; settings writes are never retried. Private IPv4 networks reachable throu
 connected Wi-Fi/Ethernet are supported. Other subnets, isolated clients, changing
 addresses during discovery, and unreachable management listeners may prevent it.
 Native live automatic reconnection still needs user validation.
+
+## Router certificate pinning
+
+The router's HTTPS certificate is self-signed, and its common name is simply the
+router MAC. Any device on the same network can read that name from the real router
+and put it in its own certificate, so a name check alone cannot tell the real router
+from an impostor. The app therefore pins the router's **public key**:
+
+- At the first successful local login (account acquisition or a manually entered
+  local credential), the app records the SHA-256 hash of the certificate's public
+  key. When you picked the address from a scan, the scanned key is required.
+- The pin is stored **inside** the encrypted credential (DPAPI on Windows, Android
+  Keystore on Android), never in the editable plaintext metadata. Changing
+  `RouterAddress` in a record cannot redirect a login.
+- Every later connection, address discovery probe and scan follow-up requires that
+  exact key. A different certificate fails TLS before any username or password is
+  sent.
+- Credentials saved before 0.4.0 / Android 0.2.0 have no pin. They connect only at
+  their saved (or entered) address, never by scanning, and are upgraded to a new
+  pinned version after the first successful login. The original record is kept.
+
+If a router's key genuinely changes (for example after a factory reset), its
+saved credential stops connecting; acquire the credential again.
