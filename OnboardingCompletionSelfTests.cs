@@ -23,8 +23,7 @@ internal static class OnboardingCompletionSelfTests
             """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFBLE":"0"}}""",
             """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFBLE":true}}""",
             """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFBLE":{"ENABLE":"1"}}}""",
-            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFBLE":"1","IPADDRESS":"192.168.7.2"}}""",
-            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":{"OFFWIFI":"1"}}}"""
+            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFBLE":"1","IPADDRESS":"192.168.7.2"}}"""
         }) await Refuse(() => { Settings.ValidateEnvelope(body); return Task.CompletedTask; });
         Check(!WobaProtocol.Allows("/setData", LocalCompletionPlan.Body), "Local completion entered the WOBA transport.");
         foreach (var scenario in new[] { "stopped", "unknown-service", "unknown-flag", "complete", "busy", "booting", "W31", "firmware", "hardware", "pin", "address", "cancel", "changed-mode", "changed-serial", "changed-mac", "changed-key" })
@@ -87,6 +86,70 @@ internal static class OnboardingCompletionSelfTests
         Check(RouterStatus.BluetoothService("0", "fixture").Value == "Stopped" &&
             RouterStatus.BluetoothService("", "fixture").Level == RouterStatusLevel.Unknown,
             "Stopped/unknown onboarding process was shown as running.");
-        Console.WriteLine("PASS: local onboarding completion exact request, service/identity/update guards, bridge-mode independence, fresh flag verification and no uncertain-write retry.");
+
+        // No-Bluetooth completion path (TURNOFFOBA): works when the onboarding agent is stopped.
+        var mainap = before with { Mode = "MAINAP", BluetoothService = "0" };
+        Check(LocalWifiCompletionPlan.Unavailable(mainap) is null, "A stopped Bluetooth agent blocked the no-BLE completion path.");
+        Check(LocalCompletionPlan.Unavailable(mainap) is not null, "The BLE completion path accepted a stopped onboarding agent.");
+        Settings.ValidateEnvelope(LocalWifiCompletionPlan.Body);
+        foreach (var body in new[]
+        {
+            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":{"OFFWIFI":"0"}}}""",
+            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":{"OFFWIFI":true}}}""",
+            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":{"OFFWIFI":"1","OFFCOBA":"1"}}}""",
+            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":{}}}""",
+            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":"1"}}""",
+            """{"REQUEST":{"OPERTYPE":"MODIFY","TURNOFFOBA":{"OFFWIFI":"1"},"IPADDRESS":"192.168.7.2"}}"""
+        }) await Refuse(() => { Settings.ValidateEnvelope(body); return Task.CompletedTask; });
+        Check(!WobaProtocol.Allows("/setData", LocalWifiCompletionPlan.Body), "No-BLE completion entered the WOBA transport.");
+        foreach (var scenario in new[] { "onboarding", "unknown-flag", "complete", "bridge", "W61", "firmware", "hardware", "pin", "address", "booting", "busy" })
+        {
+            var bad = scenario switch
+            {
+                "onboarding" => mainap with { Mode = "ONBOARDING" },
+                "unknown-flag" => mainap with { Onboarding = "" },
+                "complete" => mainap with { Onboarding = "0" },
+                "bridge" => mainap with { Mode = "BRIDGE" },
+                "W61" => mainap with { Model = "W61" },
+                "firmware" => mainap with { Firmware = "other" },
+                "hardware" => mainap with { Hardware = "other" },
+                "pin" => mainap with { Pin = "" },
+                "address" => mainap with { Router = mainap.Router with { Address = "8.8.8.8" } },
+                "booting" => mainap with { Booting = "1" },
+                _ => mainap with { Updating = "1" }
+            };
+            Check(LocalWifiCompletionPlan.Unavailable(bad) is not null, "A guard accepted the no-BLE completion path: " + scenario);
+            await Refuse(() => { LocalWifiCompletionPlan.Prepare(bad); return Task.CompletedTask; });
+        }
+        foreach (var outcome in new[] { "complete", "unchanged", "unknown", "lost", "read-failed", "wrong-after", "mode-after" })
+        {
+            var reads = 0; var writes = 0;
+            var plan = LocalWifiCompletionPlan.Prepare(mainap);
+            Task<LocalOnboardingState> Read(CancellationToken token)
+            {
+                reads++;
+                if (reads == 1) return Task.FromResult(mainap);
+                if (outcome == "read-failed") throw new IOException("Fictional disconnected interface.");
+                return Task.FromResult(outcome switch
+                {
+                    "complete" => mainap with { Onboarding = "0" },
+                    "unknown" => mainap with { Onboarding = "" },
+                    "wrong-after" => mainap with { Router = mainap.Router with { Serial = "OTHERROUTER1" } },
+                    "mode-after" => mainap with { Onboarding = "0", Mode = "DUAL" },
+                    _ => mainap
+                });
+            }
+            var result = await plan.ApplyAsync(Read, (body, _) =>
+            {
+                Check(body == LocalWifiCompletionPlan.Body, "No-BLE completion payload changed.");
+                writes++;
+                if (outcome == "lost") throw new IOException("Fictional lost acknowledgement.");
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+            Check(writes == 1 && result.Complete == (outcome == "complete"), "No-BLE completion was repeated or its acknowledgement was taken as success: " + outcome);
+            await Refuse(() => plan.ApplyAsync(Read, (_, _) => { writes++; return Task.CompletedTask; }, CancellationToken.None));
+            Check(writes == 1, "A closed no-BLE completion plan was reused: " + outcome);
+        }
+        Console.WriteLine("PASS: local onboarding completion exact request, service/identity/update guards, bridge-mode independence, fresh flag verification and no uncertain-write retry; plus the no-Bluetooth TURNOFFOBA path for a MAINAP whose completion marker is missing.");
     }
 }

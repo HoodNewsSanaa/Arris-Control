@@ -307,6 +307,14 @@ internal static class Settings
                 throw new RouterException("Unsupported local onboarding-completion request.");
             return;
         }
+        // The no-BLE completion path: exactly OFFWIFI=1, nothing else in the container.
+        if(entry.Key=="TURNOFFOBA")
+        {
+            if(operation!="MODIFY" || entry.Value is not JsonObject off || off.Count!=1 ||
+                off["OFFWIFI"] is not JsonValue flag || !flag.TryGetValue<string>(out var on) || on!="1")
+                throw new RouterException("Unsupported local onboarding Wi-Fi shutdown request.");
+            return;
+        }
         // Capture experiment only: no CHECKNOW, version, download or install fields.
         if(entry.Key=="UPDATE")
         {

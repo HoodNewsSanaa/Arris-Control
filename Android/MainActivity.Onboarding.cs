@@ -51,6 +51,22 @@ public sealed partial class MainActivity
             }, Tone.Primary);
             card.AddView(Label("Experimental · the command is mapped from the inspected firmware. Success requires a fresh normal login reporting onboarding complete. An acknowledgement alone is not success.", 12, color: Palette.Muted));
         }
+        // This unit is already MAINAP but the completion marker is missing, and the Bluetooth
+        // onboarding agent is stopped: offer the firmware's other completion path, which needs
+        // no agent, no device-mode change, no credential change and no reboot.
+        var wifiReason = LocalWifiCompletionPlan.Unavailable(state);
+        if (reason is not null && wifiReason is null)
+        {
+            Action(card, "Finish setup without the Bluetooth agent", async () =>
+            {
+                var plan = await client!.PrepareLocalWifiCompletionAsync(lifetime.Token);
+                if (!await Confirm("Finish onboarding over the local network?", plan.Preview, "Send completion once")) return;
+                status.Text = "Sending one local completion request, then checking the normal login…";
+                var result = await client.ApplyLocalWifiCompletionAsync(plan, lifetime.Token);
+                ShowLocalCompletionResult(result, client.Record);
+            }, Tone.Primary);
+            card.AddView(Label("Writes the onboarding-complete marker and turns off the onboarding Wi-Fi. Routing mode, network names, passwords and mesh membership stay unchanged, and no reboot is needed. Success requires a fresh login reporting onboarding complete; the router's acknowledgement alone is not success.", 12, color: Palette.Muted));
+        }
         Action(card, "Recheck flags and local login", () => ShowLocalOnboarding(client!.Record));
         Action(card, "Open normal router settings", () => Connect(client!.Record));
         Action(card, "Back to connections", BackToStart);
