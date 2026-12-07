@@ -1,11 +1,11 @@
-Android 0.4.7 puts naming where you use it.
+Android 0.4.7 adds a local way to finish onboarding and makes DNS setup behave the way it reads.
 
-On **Overview**, choose **Name this network**, or hold the displayed network name. Saving updates the Overview label and selected-router heading immediately. This is the same saved connection name shown under Your routers.
+**Finish onboarding without Bluetooth.** When a router is already the main router but its onboarding-complete marker is missing, the onboarding process is normally stopped and the old completion command cannot run. The onboarding screen now offers **Finish setup without the Bluetooth agent**, which uses the firmware's own Wi-Fi shutdown request: one reviewed write that marks onboarding complete and turns off the onboarding network. It does not change routing mode, network names, passwords or mesh membership, needs no reboot, and success is only reported after a fresh login confirms the completion flag. The previous Bluetooth-based path remains available where the onboarding process is running.
 
-On **Mesh**, long-press an individual router in the diagram or its node-list button to name that node directly. A short tap still selects it for inspection. Dragging, scrolling cancellation and a second touch cancel the hold. The explicit Name selected node button remains available.
+**DNS servers.** Entering IPv4 or IPv6 DNS server addresses while that family is set to Automatic now switches it to Manual in the same reviewed change instead of being refused or silently dropped; the review shows both the mode and the server change. Empty, partial and invalid entries produce specific messages with examples, the editor explains why the server field starts empty while a family is Automatic, and the mode choices say what Automatic and Manual each use. IPv4 and IPv6 stay independent.
 
-Names use the existing private, identity-based storage and are retained when updating from 0.4.6. Naming does not change Wi-Fi settings or credentials and does not trigger a management read or network scan. The previous backhaul-rate, DFS and band-steering fixes remain included.
+Naming remains where you use it, and the previous backhaul-rate, DFS and band-steering fixes remain included.
 
-This update uses the existing package and permanent signing key. Release checks cover shared regressions, Android compilation and launch, HTTPS/Keystore management and encrypted-login retention after an in-place update. Physical-phone validation of the new touch gestures is still needed.
+This update uses the existing package and permanent signing key. Release checks cover shared regressions, Android compilation and launch, HTTPS/Keystore management and encrypted-login retention after an in-place update.
 
 Normal local management and labels are not W30-specific, but W31 hardware has not been validated. WOBA credential setup and onboarding-completion writes remain restricted to the verified W30 firmware.
