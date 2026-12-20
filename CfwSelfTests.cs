@@ -61,6 +61,8 @@ internal static class CfwSelfTests
         var restored = await client.RestoreConfigAsync(backup);
         Check(restored["written"]?.GetValue<int>() == 1 && handler.LastAction == "restore_config" && handler.LastBody?["format"]?.GetValue<string>() == "W30-CFW-ConfigBackup", "restore_config did not send backup payload.");
         Check(handler.LastBody?["files"]?["cfw.conf"]?.GetValue<string>() == "ENABLE_DNS=0\n", "restore_config did not include files map.");
+        var keypair = await client.WgKeypairAsync();
+        Check(handler.LastAction == "wg_keypair" && handler.LastBody?["csrf"]?.GetValue<string>() == "csrf-token-1" && keypair["private_key"]?.GetValue<string>() == "FICTIONALPRIVATEKEY000000000000000000000000=", "wg_keypair did not use authenticated POST.");
         var logs = await client.LogsAsync();
         Check(logs["sources"] is JsonArray { Count: 2 }, "CFW logs list was not parsed.");
         var log = await client.LogReadAsync("cfw");
@@ -213,6 +215,8 @@ internal static class CfwSelfTests
                     return Json(new JsonObject { ["ok"] = true, ["nodes"] = new JsonArray(new JsonObject { ["name"] = "Main" }, new JsonObject { ["name"] = "Satellite 1" }), ["links"] = new JsonArray(), ["radios"] = new JsonArray() });
                 case "monitoring":
                     return Json(new JsonObject { ["ok"] = true, ["cpu"] = new JsonObject { ["sample"] = new JsonObject { ["total"] = 100, ["idle"] = 50 } }, ["memory"] = new JsonObject { ["used_percent"] = 50.0 }, ["interfaces"] = new JsonArray(new JsonObject { ["name"] = "br0", ["rx_bytes"] = 1000, ["tx_bytes"] = 2000 }), ["clients"] = new JsonArray(), ["wifi"] = new JsonArray(), ["conntrack"] = new JsonObject { ["count"] = 3, ["limit"] = 1000 } });
+                case "wg_keypair":
+                    return Json(new JsonObject { ["ok"] = true, ["private_key"] = "FICTIONALPRIVATEKEY000000000000000000000000=", ["public_key"] = "FICTIONALPUBLICKEY0000000000000000000000000=", ["notice"] = "not stored" });
                 case "backup_config":
                     return Json(new JsonObject { ["ok"] = true, ["format"] = "W30-CFW-ConfigBackup", ["version"] = 1, ["files"] = new JsonObject { ["cfw.conf"] = "ENABLE_DNS=0\n" }, ["omitted"] = new JsonArray() });
                 case "restore_config":

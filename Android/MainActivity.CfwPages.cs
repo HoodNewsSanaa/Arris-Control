@@ -290,6 +290,19 @@ public sealed partial class MainActivity
         Action(control, "Stop", () => RunCfwFeatureActionAsync(feature, "stop"), Tone.Danger);
         Action(control, "Restart", () => RunCfwFeatureActionAsync(feature, "restart"));
         Action(control, "Run Status", () => RunCfwFeatureActionAsync(feature, "status"));
+
+        if (feature == "wireguard")
+        {
+            var keyCard = Card("WireGuard Key Pair Generator", "Generates a key pair on the router for this session only. The private key is shown once and is never stored or logged; copy it into the wg0.conf [Interface] PrivateKey or a peer configuration, then clear it when done.");
+            Action(keyCard, "Generate Key Pair", async () =>
+            {
+                status.Text = "Generating a WireGuard key pair on the router.";
+                var result = await cfw!.WgKeypairAsync(lifetime.Token);
+                var keys = "PrivateKey = " + CfwVal(result, "private_key") + "\nPublicKey = " + CfwVal(result, "public_key") + "\n\n" + CfwVal(result, "notice");
+                await Message("WireGuard key pair", keys);
+                status.Text = "WireGuard key pair generated (not stored).";
+            });
+        }
     }
 
     async Task SaveCfwFeatureAsync(string feature, Switch enabledToggle, Dictionary<string, Func<string>> fieldGetters, Dictionary<string, Func<string>> extraGetters, bool apply)

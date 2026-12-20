@@ -5,7 +5,8 @@ Android 0.4.9 expands the CFW Web GUI mode so it matches the current CFW Web GUI
 - **Firewall & Port Forwarding** - WAN TCP/UDP port forwards, DMZ host and WAN ICMP accept switch, using the same validated CFW backend configuration.
 - **Scheduled Reboot** - weekday/time schedule in router local time using the CFW no-cron loop service.
 - **QoS per-client limits** and **DNS per-client overrides / blocklist settings** are now editable through the existing CFW feature forms.
-- **WireGuard VPN** gains the VPN Director-style `WG_POLICY_CLIENTS` field (per-client policy routing via table 51820).
+- **WireGuard VPN** gains the VPN Director-style `WG_POLICY_CLIENTS` field (per-client policy routing via table 51820) and an on-router key-pair generator (private key shown once, never stored/logged).
+- **DNS Director** adds rebind protection/exceptions, per-domain upstreams, configurable cache size and blocklist refresh interval alongside per-client overrides.
 - **Administration backup & restore** - share a non-secret configuration backup, or include secrets after an explicit warning; restore a `W30-CFW-ConfigBackup` JSON bundle pasted into the clipboard after confirmation. Allowlisted config paths only; services are not restarted automatically.
 
 **CFW protocol/client**
