@@ -405,12 +405,61 @@ public sealed partial class MainActivity
         CfwKv(systemCard, "Web server", "lighttpd 1.4.50 + php-cgi FastCGI (ARM32 userland)");
         Action(systemCard, "Reboot Router", () => CfwRebootAsync(), Tone.Danger);
 
+        var twofaCard = Card("Two-Factor Authentication (TOTP)", "Optional 6-digit authenticator code for the CFW administrator login. Setup returns a secret/otpauth URI once; add it to an authenticator, then enable with your current password and a current code. The secret is stored mode 600 in /data/cfw/etc/twofa.conf and never returned by status/login responses.");
+        Action(twofaCard, "1. Generate new 2FA secret", async () =>
+        {
+            var pass = await CfwPromptSecretAsync("Two-factor setup", "Enter the current CFW administrator password.", "Current password");
+            if (pass is null) return;
+            status.Text = "Generating a new TOTP secret.";
+            var result = await cfw!.TwofaSetupAsync(pass, lifetime.Token);
+            await Message("Two-factor secret (shown once)", "Secret: " + CfwVal(result, "secret") + "\n\nURI: " + CfwVal(result, "otpauth_uri") + "\n\n" + CfwVal(result, "message"));
+            status.Text = "Two-factor secret generated.";
+        });
+        Action(twofaCard, "2. Enable two-factor authentication", async () =>
+        {
+            var pass = await CfwPromptSecretAsync("Enable two-factor", "Enter the current CFW administrator password.", "Current password");
+            if (pass is null) return;
+            var code = await CfwPromptTextAsync("Enable two-factor", "Enter the current 6-digit authenticator code.");
+            if (string.IsNullOrWhiteSpace(code)) return;
+            status.Text = "Verifying two-factor code and enabling.";
+            var result = await cfw!.TwofaEnableAsync(pass, code.Trim(), lifetime.Token);
+            await Message("Two-factor authentication", CfwDisplay(CfwVal(result, "message")));
+            ShowCfwPage(); await ReadCfw();
+        });
+        Action(twofaCard, "3. Disable two-factor authentication", async () =>
+        {
+            var pass = await CfwPromptSecretAsync("Disable two-factor", "Enter the current CFW administrator password.", "Current password");
+            if (pass is null) return;
+            var code = await CfwPromptTextAsync("Disable two-factor", "Enter the current 6-digit authenticator code (required while enabled).");
+            if (code is null) return;
+            status.Text = "Disabling two-factor authentication.";
+            var result = await cfw!.TwofaDisableAsync(pass, code.Trim(), lifetime.Token);
+            await Message("Two-factor authentication", CfwDisplay(CfwVal(result, "message")));
+            ShowCfwPage(); await ReadCfw();
+        }, Tone.Danger);
+
         var backupCard = Card("Configuration Backup & Restore", "Share or restore /data/cfw/etc text configuration files. Backups without secrets omit gui.passwd/SSH authorized keys and mask WireGuard keys and the Uptime Kuma push URL. Restore only writes allowlisted configuration paths.", chipText: "JSON bundle", chipColor: Palette.Accent);
         Action(backupCard, "Share non-secret configuration backup", () => CfwShareBackupAsync(false), Tone.Primary);
         Action(backupCard, "Share backup including secrets", () => CfwShareBackupAsync(true), Tone.Danger);
         Action(backupCard, "Restore from clipboard JSON", CfwRestoreFromClipboardAsync);
         backupCard.AddView(Label("For restore, copy a W30-CFW-ConfigBackup JSON bundle to the clipboard first. The administrator password hash is never restored here; change it from the password card.", 12, color: Palette.Muted));
     }
+
+    async Task<string?> CfwPromptTextAsync(string title, string message, bool secret = false)
+    {
+        var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
+        form.AddView(Label(message, 14));
+        var field = Input(form, secret ? "Value (hidden)" : "Value", "", secret);
+        if (!secret) field.InputType = InputTypes.ClassNumber;
+        var done = new TaskCompletionSource<bool>();
+        var dialog = new AlertDialog.Builder(this)!.SetTitle(title)!.SetView(CfwScrollForm(form))!
+            .SetPositiveButton("OK", (_, _) => done.TrySetResult(true))!.SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
+        dialog.CancelEvent += (_, _) => done.TrySetResult(false); dialog.Show();
+        if (!await done.Task) return null;
+        return field.Text ?? "";
+    }
+
+    Task<string?> CfwPromptSecretAsync(string title, string message, string label) => CfwPromptTextAsync(title, message, secret: true);
 
     async Task CfwRebootAsync()
     {
