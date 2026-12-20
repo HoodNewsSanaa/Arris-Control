@@ -131,7 +131,8 @@ class RouterFixture:
                         'OB_SWUPDATESTATUS_ALL': {'OB_SWUPDATESTATUS': {'UPGRADE_STATUS': 'LatestSoftwareInstalled', 'PROGRESS_PERCENTAGE': '0'}},
                         'OB_WANSTATUS_ALL': {'OB_WANSTATUS': {'WAN_STATUS': 'Down'}},
                         'OB_DEVICESTATUS_ALL': {'OB_DEVICESTATUS': {'MAINAP_STATE': 'Waiting', 'NUM_SATELLITES': '0'}},
-                        'OB_POSTRESET_SETTINGS_ALL': {'OB_POSTRESET_SETTINGS': {}}
+                        'OB_POSTRESET_SETTINGS_ALL': {'OB_POSTRESET_SETTINGS': {}},
+                        'OB_PHYACCSSHASH_ALL': {'OB_PHYACCSSHASH': {'PHYSICAL_ACCESS_HASH': 'FICTIONALHASH0001'}}
                     }
                     self.reply({'STATUS': 'OK', **values[key]})
                     return
