@@ -63,6 +63,8 @@ public sealed partial class MainActivity
             case "dashboard": RenderCfwDashboard(data); break;
             case "mesh": RenderCfwMesh(data); break;
             case "monitoring": RenderCfwMonitoring(data); break;
+            case "monitor": RenderCfwFeaturePage(page, "monitor", data); break;
+            case "stock": RenderCfwStockBridgePage(); break;
             case "qos": RenderCfwFeaturePage(page, "qos", data); break;
             case "firewall": RenderCfwFeaturePage(page, "firewall", data); break;
             case "dns": RenderCfwFeaturePage(page, "dns", data); break;
@@ -625,6 +627,14 @@ public sealed partial class MainActivity
         ShowCfwPage(); await ReadCfw();
     }
 
+    void RenderCfwStockBridgePage()
+    {
+        var card = Card("Stock ARRIS LCA settings", "The CFW Web GUI has an optional Stock LCA Settings bridge for allowlisted Wi-Fi, DHCP, WAN, parental, QoS, LED and timezone writes. On Android, the full stock ARRIS local API editor is available in the app's stock connection mode, including Wi-Fi, LAN/DHCP, firewall/ports, parental controls, device priority, LED/time, firmware status and diagnostics.", chipText: "Stock LCA HTTPS", chipColor: Palette.Accent);
+        Action(card, "Open stock ARRIS settings now", () => CfwOpenStockModeAsync(""), Tone.Primary);
+        card.AddView(Label("This verifies the stock local admin login, pins the router certificate and saves the encrypted stock credential separately from the CFW Web GUI login. The CFW Web GUI session is signed out when switching to stock mode.", 12, color: Palette.Muted));
+        var webCard = Card("CFW Web GUI stock bridge", "If you prefer the browser, open Stock LCA Settings in the CFW Web GUI and sign in with the stock local admin credentials there. Only allowlisted containers/fields are exposed, the password is not stored, and only a temporary stock session cookie is kept until logout or reboot.");
+    }
+
     void RenderCfwMesh(JsonObject data)
     {
         var summary = data["summary"] as JsonObject;
@@ -704,7 +714,9 @@ public sealed partial class MainActivity
         add.AddView(Label("No physical daughter node has been paired in this build's tests. The stock mesh view refreshes from the controller and shows the new node only after its backhaul association is reported.", 12, color: Palette.Muted));
     }
 
-    async Task CfwStockMeshPairingAsync()
+    Task CfwStockMeshPairingAsync() => CfwOpenStockModeAsync("mesh");
+
+    async Task CfwOpenStockModeAsync(string targetPageId)
     {
         var target = cfw?.Address ?? throw new RouterException("Connect to the CFW Web GUI first.");
         var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
@@ -723,7 +735,10 @@ public sealed partial class MainActivity
         try { if (cfw is not null) await cfw.LogoutAsync(lifetime.Token); } catch (Exception) { }
         cfw?.Dispose(); cfw = null; currentCfwPage = null;
         await Connect(record);
-        currentPage = Catalog.Pages.First(p => p.Id == "mesh");
-        ShowRouter(); await Read();
+        if (targetPageId.Length > 0)
+        {
+            currentPage = Catalog.Pages.First(p => p.Id == targetPageId);
+            ShowRouter(); await Read();
+        }
     }
 }
