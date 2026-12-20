@@ -70,6 +70,7 @@ public sealed partial class MainActivity
             case "uptime": RenderCfwFeaturePage(page, "uptime", data); break;
             case "ssh": RenderCfwFeaturePage(page, "ssh", data); break;
             case "sched": RenderCfwFeaturePage(page, "sched", data); break;
+            case "notify": RenderCfwFeaturePage(page, "notify", data); break;
             case "network": RenderCfwNetwork(data); break;
             case "firmware": RenderCfwFirmware(data); break;
             case "admin": RenderCfwAdmin(data); break;
@@ -291,6 +292,17 @@ public sealed partial class MainActivity
         Action(control, "Restart", () => RunCfwFeatureActionAsync(feature, "restart"));
         Action(control, "Run Status", () => RunCfwFeatureActionAsync(feature, "status"));
 
+        if (feature == "notify")
+        {
+            var notifyCard = Card("Test Notification", "Send a test JSON webhook POST using the saved WEBHOOK_URL. The URL/token is never shown in the output or log.");
+            Action(notifyCard, "Send Test Notification", async () =>
+            {
+                status.Text = "Sending test notification.";
+                var result = await cfw!.TestNotifyAsync(lifetime.Token);
+                await Message("Test notification", CfwDisplay(CfwVal(result, "output")) + "\n\nWebhook POST completed.");
+                status.Text = "Test notification sent.";
+            });
+        }
         if (feature == "wireguard")
         {
             var keyCard = Card("WireGuard Key Pair Generator", "Generates a key pair on the router for this session only. The private key is shown once and is never stored or logged; copy it into the wg0.conf [Interface] PrivateKey or a peer configuration, then clear it when done.");

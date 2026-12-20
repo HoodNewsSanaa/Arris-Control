@@ -109,6 +109,8 @@ internal sealed class CfwClient : IDisposable
     }
     public async Task<JsonObject> WgKeypairAsync(CancellationToken token = default)
         => await PostAsync("wg_keypair", new JsonObject(), false, token);
+    public async Task<JsonObject> TestNotifyAsync(CancellationToken token = default)
+        => await PostAsync("test_notify", new JsonObject(), false, token);
     public async Task<JsonObject> RestoreStatusAsync(CancellationToken token = default) => await GetAsync("restore_status", null, token);
     public async Task<JsonObject> LogsAsync(CancellationToken token = default) => await GetAsync("logs", null, token);
     public async Task<JsonObject> LogReadAsync(string id, CancellationToken token = default) => await GetAsync("log_read", new() { ["id"] = id }, token);
