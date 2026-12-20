@@ -94,6 +94,19 @@ internal sealed class CfwClient : IDisposable
     public async Task<JsonObject> FirmwareAsync(CancellationToken token = default) => await GetAsync("firmware", null, token);
     public async Task<JsonObject> AddonsAsync(CancellationToken token = default) => await GetAsync("addons", null, token);
     public async Task<JsonObject> MeshAsync(CancellationToken token = default) => await GetAsync("mesh", null, token);
+    public async Task<JsonObject> MonitoringAsync(CancellationToken token = default) => await GetAsync("monitoring", null, token);
+    public async Task<JsonObject> BackupConfigAsync(bool includeSecrets, CancellationToken token = default)
+        => await PostAsync("backup_config", new JsonObject { ["include_secrets"] = includeSecrets ? "1" : "0" }, false, token);
+    public async Task<JsonObject> RestoreConfigAsync(JsonObject backup, CancellationToken token = default)
+    {
+        var files = backup["files"] as JsonObject ?? throw new RouterException("The selected backup has no files object.");
+        var payload = new JsonObject
+        {
+            ["format"] = Catalog.Text(backup["format"]),
+            ["files"] = files.DeepClone(),
+        };
+        return await PostAsync("restore_config", payload, false, token);
+    }
     public async Task<JsonObject> RestoreStatusAsync(CancellationToken token = default) => await GetAsync("restore_status", null, token);
     public async Task<JsonObject> LogsAsync(CancellationToken token = default) => await GetAsync("logs", null, token);
     public async Task<JsonObject> LogReadAsync(string id, CancellationToken token = default) => await GetAsync("log_read", new() { ["id"] = id }, token);
