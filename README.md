@@ -37,9 +37,12 @@ Local management over the router's own API:
 - **CFW Web GUI mode** - a separate CFW connection on HTTP port 8080 with first-run setup,
   login/logout, cookie + CSRF sessions and encrypted CFW credentials. It mirrors the CFW
   Web GUI look and exposes Network Map, a detailed Mesh page (topology, radio bands,
-  backhaul PHY speeds, stations and clients), QoS/SQM, DNS Director, WireGuard, Uptime Kuma,
-  SSH Access, LAN & WAN, Firmware & CFE, Administration, System Log, Addons and Tools.
-  The CFW Mesh page links to the stock mesh/WOBA daughter-node pairing tools.
+  backhaul PHY speeds, stations and clients), Monitoring, QoS/SQM (including per-client
+  limits), DNS Director (including blocklist and per-client overrides), WireGuard (including
+  per-client policy routing), Uptime Kuma, SSH Access, Firewall & Port Forwarding, LAN & WAN,
+  Firmware & CFE, Scheduled Reboot, Administration (including config backup/restore), System
+  Log, Addons and Tools. The CFW Mesh page links to the stock mesh/WOBA daughter-node
+  pairing tools.
 - **Diagnostics** - firmware/status reads, redacted WOBA report, root-shell diagnostics
   (telnet on port 2323 and SoC temperatures, when the router permits).
 - **Firmware lookup capture** - capture the router's update check without installing.
