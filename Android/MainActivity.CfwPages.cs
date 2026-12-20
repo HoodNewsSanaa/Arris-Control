@@ -506,6 +506,19 @@ public sealed partial class MainActivity
         if (rows.Count == 0) clients.AddView(Label("No ARP clients discovered.", 13, color: Palette.Muted));
         foreach (var client in rows)
             CfwLine(clients, CfwDisplay(CfwVal(client, "ip")) + " | " + CfwDisplay(CfwVal(client, "mac")) + " | " + CfwDisplay(CfwVal(client, "dev")) + " | " + CfwDisplay(CfwVal(client, "type")), mono: true, selectable: true);
+
+        var history = Card("Persisted History", "Latest 20 rows from /data/cfw/logs/monitor.csv. Enable and configure sampling on the Monitoring History page.", chipText: CfwArray(data["history"]).Count + " samples", chipColor: Palette.Accent);
+        var historyRows = CfwArray(data["history"]);
+        if (historyRows.Count == 0) history.AddView(Label("No persisted monitoring history yet (enable Monitoring History to collect samples).", 13, color: Palette.Muted));
+        foreach (var hist in historyRows.Skip(Math.Max(0, historyRows.Count - 20)).Reverse())
+        {
+            var total = CfwLong(CfwVal(hist, "mem_total"));
+            var avail = CfwLong(CfwVal(hist, "mem_avail"));
+            var memPct = total > 0 ? (total - avail) * 100.0 / total : 0;
+            var stamp = CfwLong(CfwVal(hist, "t"));
+            var timeText = stamp > 0 ? DateTimeOffset.FromUnixTimeSeconds(stamp).UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") : "-";
+            CfwLine(history, timeText + " UTC | mem " + memPct.ToString("0.0") + "% | temp " + CfwDisplay(CfwVal(hist, "temp_c")) + " C | load " + CfwVal(hist, "load1") + " | " + CfwDisplay(CfwVal(hist, "iface")) + " | RX " + CfwVal(hist, "rx_bytes") + " | TX " + CfwVal(hist, "tx_bytes"), mono: true, selectable: true);
+        }
     }
 
     async Task CfwShareBackupAsync(bool includeSecrets)
