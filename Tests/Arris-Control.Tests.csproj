@@ -14,5 +14,6 @@
     <Compile Include="../Android/Updates/UpdateProtocol.cs;../Android/Updates/UpdateProtocolSelfTests.cs" Link="AndroidUpdates/%(Filename)%(Extension)" />
     <Compile Include="../Android/Ble/BleCapture.cs;../Android/Ble/BleCaptureSelfTests.cs" Link="BluetoothCapture/%(Filename)%(Extension)" />
     <Compile Include="../Android/Ble/BleManualCommand.cs;../Android/Ble/BleManualCommandSelfTests.cs" Link="BluetoothManual/%(Filename)%(Extension)" />
+    <Compile Include="../CfwClient.cs;../CfwSelfTests.cs" Link="Cfw/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

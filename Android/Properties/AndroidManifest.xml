@@ -21,5 +21,5 @@
   </queries>
   <application android:allowBackup="false" android:fullBackupContent="false"
     android:label="Arris Control" android:icon="@drawable/ic_router" android:theme="@style/AppTheme"
-    android:usesCleartextTraffic="false" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:enableOnBackInvokedCallback="true" />
+    android:usesCleartextTraffic="true" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:enableOnBackInvokedCallback="true" />
 </manifest>

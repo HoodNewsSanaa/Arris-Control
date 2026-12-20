@@ -78,6 +78,7 @@ public sealed partial class MainActivity : Activity
                 await BleCaptureSelfTests.RunAsync();
                 await BleManualCommandSelfTests.RunAsync();
                 await UpdateProtocolSelfTests.RunAsync();
+                await CfwSelfTests.RunAsync();
                 var fixture = CredentialProtection.Protect([1, 2, 3], [4]);
                 fixture[^1] ^= 1;
                 try { CredentialProtection.Unprotect(fixture, [4]); throw new InvalidOperationException("Tampered credential accepted."); }
@@ -148,26 +149,56 @@ public sealed partial class MainActivity : Activity
     protected override void OnDestroy()
     {
         bleCaptureStop?.Cancel();
-        updateDownload?.Cancel(); lifetime.Cancel(); client?.Dispose(); managementWoba?.Dispose(); ble?.Dispose(); AndroidNetwork.UseInternet();
+        updateDownload?.Cancel(); lifetime.Cancel(); client?.Dispose(); cfw?.Dispose(); managementWoba?.Dispose(); ble?.Dispose(); AndroidNetwork.UseInternet();
         lifetime.Dispose(); base.OnDestroy();
     }
     int Dp(int n) => (int)(n * Resources!.DisplayMetrics!.Density);
-    // Monochrome touch UI: black surfaces and white text, with neutral borders.
+    // Stock mode is the monochrome touch UI. CFW mode switches to the W31 CFW Web GUI
+    // palette (navy header, white panels, glossy blue actions) so both modes stay legible.
     static class Palette
     {
-        public static readonly Color Bg = Color.Rgb(0x00, 0x00, 0x00);
-        public static readonly Color Surface = Color.Rgb(0x16, 0x16, 0x16);
-        public static readonly Color SurfaceStroke = Color.Rgb(0x3A, 0x3A, 0x3A);
-        public static readonly Color Text = Color.Rgb(0xFF, 0xFF, 0xFF);
-        public static readonly Color Muted = Color.Rgb(0xB0, 0xB0, 0xB0);
-        public static readonly Color Accent = Color.Rgb(0xFF, 0xFF, 0xFF);
-        public static readonly Color OnAccent = Color.Rgb(0x00, 0x00, 0x00);
+        public static Color Bg = Color.Rgb(0x00, 0x00, 0x00);
+        public static Color Surface = Color.Rgb(0x16, 0x16, 0x16);
+        public static Color SurfaceStroke = Color.Rgb(0x3A, 0x3A, 0x3A);
+        public static Color Text = Color.Rgb(0xFF, 0xFF, 0xFF);
+        public static Color Muted = Color.Rgb(0xB0, 0xB0, 0xB0);
+        public static Color Accent = Color.Rgb(0xFF, 0xFF, 0xFF);
+        public static Color OnAccent = Color.Rgb(0x00, 0x00, 0x00);
+        public static Color InputBg = Color.Rgb(0x00, 0x00, 0x00);
+        public static Color Progress = Color.Rgb(0xFF, 0xFF, 0xFF);
         // Status colours were all pure white, so a warning, a success and a danger button looked
         // identical. These are legible on the black surface and carry the usual meaning.
-        public static readonly Color Success = Color.Rgb(0x3F, 0xB9, 0x50);
-        public static readonly Color Warning = Color.Rgb(0xE3, 0xB3, 0x41);
-        public static readonly Color Danger = Color.Rgb(0xF8, 0x51, 0x49);
+        public static Color Success = Color.Rgb(0x3F, 0xB9, 0x50);
+        public static Color Warning = Color.Rgb(0xE3, 0xB3, 0x41);
+        public static Color Danger = Color.Rgb(0xF8, 0x51, 0x49);
+        public enum Mode { Stock, Cfw }
+        public static Mode CurrentMode = Mode.Stock;
+        public static bool IsCfw => CurrentMode == Mode.Cfw;
+
+        public static void UseStock()
+        {
+            CurrentMode = Mode.Stock;
+            Bg = Color.Rgb(0x00, 0x00, 0x00); Surface = Color.Rgb(0x16, 0x16, 0x16);
+            SurfaceStroke = Color.Rgb(0x3A, 0x3A, 0x3A); Text = Color.Rgb(0xFF, 0xFF, 0xFF);
+            Muted = Color.Rgb(0xB0, 0xB0, 0xB0); Accent = Color.Rgb(0xFF, 0xFF, 0xFF);
+            OnAccent = Color.Rgb(0x00, 0x00, 0x00); InputBg = Color.Rgb(0x00, 0x00, 0x00);
+            Progress = Color.Rgb(0xFF, 0xFF, 0xFF);
+            Success = Color.Rgb(0x3F, 0xB9, 0x50); Warning = Color.Rgb(0xE3, 0xB3, 0x41); Danger = Color.Rgb(0xF8, 0x51, 0x49);
+        }
+
+        // Values mirror features/gui/www/style.css in the CFW rootfs.
+        public static void UseCfw()
+        {
+            CurrentMode = Mode.Cfw;
+            Bg = Color.Rgb(0xEE, 0xF2, 0xF6); Surface = Color.Rgb(0xFF, 0xFF, 0xFF);
+            SurfaceStroke = Color.Rgb(0xCF, 0xD9, 0xE3); Text = Color.Rgb(0x2D, 0x3F, 0x52);
+            Muted = Color.Rgb(0x76, 0x86, 0x96); Accent = Color.Rgb(0x2B, 0x8B, 0xD8);
+            OnAccent = Color.Rgb(0xFF, 0xFF, 0xFF); InputBg = Color.Rgb(0xF7, 0xFA, 0xFD);
+            Progress = Color.Rgb(0x2B, 0x8B, 0xD8);
+            Success = Color.Rgb(0x2C, 0x9A, 0x5B); Warning = Color.Rgb(0xC0, 0x7A, 0x16); Danger = Color.Rgb(0xC8, 0x44, 0x3C);
+        }
     }
+    string brandTitle = "ARRIS CONTROL";
     enum Tone { Secondary, Primary, Danger }
     TextView Label(string text, int size = 15, bool heading = false, Color? color = null)
     {
@@ -221,19 +252,39 @@ public sealed partial class MainActivity : Activity
         root.SetPadding(Dp(20), Dp(20), Dp(20), Dp(10));
         var brandRow = new LinearLayout(this) { Orientation = Orientation.Horizontal }; brandRow.SetGravity(GravityFlags.CenterVertical);
         var dot = new TextView(this) { Text = "●", TextSize = 12 }; dot.SetTextColor(Palette.Accent); dot.SetPadding(0, 0, Dp(8), 0); brandRow.AddView(dot);
-        var brand = Label("ARRIS CONTROL", 11, color: Palette.Muted); brand.LetterSpacing = 0.22f; brandRow.AddView(brand);
+        var brand = Label(brandTitle, 11, color: Palette.Muted); brand.LetterSpacing = 0.18f; brandRow.AddView(brand);
         brand.LayoutParameters = new LinearLayout.LayoutParams(0, -2, 1);
         updateShortcut = Action(brandRow, availableUpdate is null ? "Updates" : "Update available", async () =>
         {
             if (await Discard()) { dirty = false; ShowUpdates(); }
         });
         updateShortcut.LayoutParameters = new LinearLayout.LayoutParams(-2, Dp(58)) { LeftMargin = Dp(10) };
-        root.AddView(brandRow);
-        var heading = Label(subtitle, 30, true); heading.SetPadding(0, Dp(2), 0, Dp(6)); root.AddView(heading);
-        networkStatus = Label(AndroidNetwork.Status(), 12, color: Palette.Muted); root.AddView(networkStatus);
-        status = Label("", 13, color: Palette.Muted); root.AddView(status);
+        var heading = Label(subtitle, 30, true); heading.SetPadding(0, Dp(2), 0, Dp(6));
+        networkStatus = Label(AndroidNetwork.Status(), 12, color: Palette.Muted);
+        status = Label("", 13, color: Palette.Muted);
         activityProgress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Indeterminate = true, Visibility = busy ? ViewStates.Visible : ViewStates.Gone };
-        activityProgress.IndeterminateTintList = Android.Content.Res.ColorStateList.ValueOf(Palette.Accent);
+        activityProgress.IndeterminateTintList = Android.Content.Res.ColorStateList.ValueOf(Palette.Progress);
+        if (Palette.IsCfw)
+        {
+            // W31 CFW Web GUI header: dark navy band with white brand/title.
+            root.SetPadding(Dp(0), Dp(0), Dp(0), Dp(10));
+            var header = Column();
+            header.Background = Surface(0, Color.Rgb(0x1C, 0x30, 0x44), Color.Rgb(0x1C, 0x30, 0x44), 0);
+            header.SetPadding(Dp(18), Dp(14), Dp(18), Dp(10));
+            brand.SetTextColor(Color.White); dot.SetTextColor(Color.Rgb(0x6F, 0xB8, 0xEC));
+            heading.SetTextColor(Color.White); networkStatus.SetTextColor(Color.Rgb(0xCF, 0xDD, 0xEA)); status.SetTextColor(Color.Rgb(0xE6, 0xEF, 0xF6));
+            header.AddView(brandRow); header.AddView(heading); header.AddView(networkStatus); header.AddView(status);
+            header.AddView(activityProgress, new LinearLayout.LayoutParams(-1, Dp(2)) { TopMargin = Dp(6), BottomMargin = Dp(2) });
+            root.AddView(header, new LinearLayout.LayoutParams(-1, -2));
+            content = Column(); content.SetPadding(Dp(14), Dp(10), Dp(14), Dp(18));
+            var cfwScroll = new ScrollView(this) { FillViewport = true }; cfwScroll.SetClipToPadding(false); cfwScroll.AddView(content);
+            root.AddView(cfwScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            var cfwWindow = new FrameLayout(this); cfwWindow.SetBackgroundColor(Palette.Bg); cfwWindow.SetFitsSystemWindows(true);
+            cfwWindow.AddView(root, new FrameLayout.LayoutParams(-1, -1)); SetContentView(cfwWindow);
+            return;
+        }
+        root.AddView(brandRow);
+        root.AddView(heading); root.AddView(networkStatus); root.AddView(status);
         root.AddView(activityProgress, new LinearLayout.LayoutParams(-1, Dp(2)) { TopMargin = Dp(6), BottomMargin = Dp(2) });
         var scroll = new ScrollView(this) { FillViewport = true };
         scroll.SetClipToPadding(false);
@@ -264,7 +315,7 @@ public sealed partial class MainActivity : Activity
         var field = new EditText(this) { Text = text, TextSize = 17,
             InputType = secret ? InputTypes.ClassText | InputTypes.TextVariationPassword : InputTypes.ClassText | InputTypes.TextFlagNoSuggestions };
         field.SetSingleLine(true); field.SetTextColor(Palette.Text); field.SetHintTextColor(Palette.Muted);
-        field.Background = Surface(12, Color.Rgb(0x00, 0x00, 0x00)); field.SetPadding(Dp(16), Dp(14), Dp(16), Dp(14)); field.SetMinHeight(Dp(58));
+        field.Background = Surface(12, Palette.InputBg); field.SetPadding(Dp(16), Dp(14), Dp(16), Dp(14)); field.SetMinHeight(Dp(58));
         field.SetSelectAllOnFocus(true); field.SaveEnabled = false;
         if (Build.VERSION.SdkInt >= BuildVersionCodes.O) field.ImportantForAutofill = ImportantForAutofill.NoExcludeDescendants;
         var layout = new LinearLayout.LayoutParams(-1, -2) { BottomMargin = Dp(14) };
@@ -410,6 +461,7 @@ public sealed partial class MainActivity : Activity
     async Task<bool> Discard() => !dirty || await Confirm("Unsaved changes", "Discard the edits on this page?", "Discard");
     void ShowConnect()
     {
+        PrepareStockShell();
         Shell("Arris Control"); dirty = false; addressEdited = false;
         var prefs = GetSharedPreferences("connection", FileCreationMode.Private)!;
         var records = CredentialStore.Find();
@@ -441,6 +493,7 @@ public sealed partial class MainActivity : Activity
         address.TextChanged += (_, _) => { addressEdited = true; interactionVersion++; };
         Action(local, "Find ARRIS routers on this Wi-Fi", ScanRouters);
         Action(local, "Use an existing local admin login", EnterLocalLogin);
+        Action(local, "Connect to CFW Web GUI (port 8080)", EnterCfwLogin);
         Action(local, "WOBA · connect and manage", () => { ShowWobaStart(); return Task.CompletedTask; });
         Action(local, "Bluetooth setup and node diagnostics", SetupDiagnostics);
         local.AddView(Label("Full network scans start only when you tap Find. Saved routers can reconnect automatically using their verified keys. Bluetooth tools are available without joining the router's Wi-Fi.", 13, color: Palette.Muted));
@@ -1113,6 +1166,7 @@ public sealed partial class MainActivity : Activity
     }
     void ShowRouter()
     {
+        PrepareStockShell();
         Shell(currentPage.Name);
         AddSectionBar();
         backAction = async () =>

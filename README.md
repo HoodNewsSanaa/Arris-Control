@@ -2,7 +2,8 @@
 
 An Android app for local management of ARRIS SURFboard mAX routers (W30/W31, hardware
 `WR11AXER1`, firmware `AXR.0814.240522.10`). It talks only to the router's own HTTPS API on
-port 50011 — no ARRIS cloud login, no telemetry, no third-party servers.
+port 50011 and, optionally, the W30/W31 CFW Web GUI's local HTTP JSON API on port 8080 - no
+ARRIS cloud login, no telemetry, no third-party servers.
 
 ## Install
 
@@ -31,11 +32,20 @@ Local management over the router's own API:
 - **Wi-Fi, DNS, LAN, DHCP, firewall, router mode** — reviewed, validated writes with
   read-back verification. DNS servers can be entered while a family is on Automatic; the
   same reviewed write switches it to Manual.
-- **Mesh and satellites** — node list, pairing window, automatic onboarding, backhaul
+- **Mesh and satellites** - node list, pairing window, automatic onboarding, backhaul
   credentials and satellite provisioning over the local WOBA API.
-- **Diagnostics** — firmware/status reads, redacted WOBA report, root-shell diagnostics
+- **CFW Web GUI mode** - a separate CFW connection on HTTP port 8080 with first-run setup,
+  login/logout, cookie + CSRF sessions and encrypted CFW credentials. It mirrors the CFW
+  Web GUI look and exposes Network Map, a detailed Mesh page (topology, radio bands,
+  backhaul PHY speeds, stations and clients), QoS/SQM, DNS Director, WireGuard, Uptime Kuma,
+  SSH Access, LAN & WAN, Firmware & CFE, Administration, System Log, Addons and Tools.
+  The CFW Mesh page links to the stock mesh/WOBA daughter-node pairing tools.
+- **Diagnostics** - firmware/status reads, redacted WOBA report, root-shell diagnostics
   (telnet on port 2323 and SoC temperatures, when the router permits).
-- **Firmware lookup capture** — capture the router's update check without installing.
+- **Firmware lookup capture** - capture the router's update check without installing.
+
+The manifest permits cleartext HTTP only because CFW serves its local JSON API over plain
+HTTP on the LAN/tunnel port 8080; stock LCA management stays HTTPS with certificate pinning.
 
 Every mutating action follows the same pattern: refresh the current state, re-check router
 identity and certificate pin, show exactly what will change, send one request, then read it
@@ -69,8 +79,12 @@ the permanent key, launches it on an emulator for a smoke test, and publishes
 
 ## Limitations
 
-- W31 hardware has not been validated; the app is written against an inspected W30.
+- W31 hardware has not been validated for stock LCA paths; the app is written against an
+  inspected W30. The CFW client mirrors the W31 CFW Web GUI API, including the new Mesh and
+  SSH Access pages.
 - Some paths are mapped from inspected firmware and still need physical validation: offline
-  satellite provisioning, BLE onboarding writes, and the root-shell diagnostics.
+  satellite provisioning, BLE onboarding writes, the root-shell diagnostics, and actual
+  daughter-node pairing. CFW daughter-node topology/temperatures are reported only when the
+  controller/driver exposes them.
 - Android builds cannot be produced without the Android workload; the portable tests cover
   the shared logic offline.

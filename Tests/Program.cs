@@ -47,6 +47,8 @@ await SelfTests.RunAsync();
 await UpdateProtocolSelfTests.RunAsync();
 await BleCaptureSelfTests.RunAsync();
 await BleManualCommandSelfTests.RunAsync();
+await CfwSelfTests.RunAsync();
+Console.WriteLine("PASS: CFW Web GUI client protocol, cookie/CSRF flow, setup/login/logout, feature/mesh/log/tool/admin payloads, expired-session handling and encrypted credential storage.");
 // Exercise authenticated envelope rejection independently of a router/cloud.
 var cipher = CredentialProtection.Protect([1, 2, 3], [4]);
 cipher[^1] ^= 1;

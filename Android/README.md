@@ -55,6 +55,34 @@ Opening it and signing in explicitly contacts ARRIS. It is not part of local set
 The optional updater contacts GitHub only when requested or when automatic checks
 have been enabled by the user. Existing explicit update preferences are retained.
 
+### CFW Web GUI mode (W30 / W31 CFW)
+
+On the connection screen, **Connect to CFW Web GUI (port 8080)** talks to the CFW Web GUI
+JSON API at `http://<router>:8080/api.php` instead of the stock HTTPS API. The CFW
+administrator login is separate from the stock LCA login. If the router is at first-run
+setup the app creates the administrator login; otherwise it tries the saved encrypted CFW
+credential and falls back to a sign-in dialog. The password is stored with Android Keystore
+(`CfwCredentialStore`), and the session cookie plus per-session CSRF token live only in
+memory. Signing out from **Connections** destroys the router session.
+
+CFW mode uses the CFW palette (navy header, white panels, blue actions) and exposes every
+CFW Web GUI page and option: **Network Map** (versions, memory/CPU, services, restore gate,
+interfaces, routes, clients), **Mesh**, **Adaptive QoS / SQM**, **DNS Director**,
+**WireGuard VPN**, **Uptime Kuma**, **LAN & WAN**, **Firmware & CFE**, **SSH Access**,
+**Administration** (GUI settings, password change, typed-REBOOT confirmation), **System
+Log**, **Addons** and **Tools**. Feature pages support enable/disable, every validated field,
+multi-line extra files (`dns.extra.conf`, `dns.hosts`, `wg0.conf`, SSH authorized keys),
+Save Changes, Save & Apply and Start/Stop/Restart/Run Status actions.
+
+The **Mesh** page reports controller and daughter topology, parent links, radios/bands,
+channel width/chanspec, SSID/BSSID, PHY type, backhaul PHY down/up rates and signal,
+associated stations (RX/TX bitrate, nrate, timers) and clients. Link speeds are PHY rates
+reported by the driver, not measured throughput. Daughter CPU temperatures appear only when
+a node reports thermal data to the controller. **Open stock mesh and daughter-node pairing
+tools** verifies the stock LCA login, pins its certificate, saves it encrypted and opens the
+existing Mesh/WOBA tools to add a satellite. Stock LCA uses HTTPS port 50011 and keeps its
+certificate pin; only the CFW port 8080 path uses cleartext HTTP.
+
 ### WOBA local admin setup
 
 Android 0.4.4 labels WOBA as **Initial admin setup / recovery**. Saved normal
