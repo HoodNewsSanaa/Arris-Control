@@ -67,12 +67,16 @@ memory. Signing out from **Connections** destroys the router session.
 
 CFW mode uses the CFW palette (navy header, white panels, blue actions) and exposes every
 CFW Web GUI page and option: **Network Map** (versions, memory/CPU, services, restore gate,
-interfaces, routes, clients), **Mesh**, **Adaptive QoS / SQM**, **DNS Director**,
-**WireGuard VPN**, **Uptime Kuma**, **LAN & WAN**, **Firmware & CFE**, **SSH Access**,
-**Administration** (GUI settings, password change, typed-REBOOT confirmation), **System
-Log**, **Addons** and **Tools**. Feature pages support enable/disable, every validated field,
-multi-line extra files (`dns.extra.conf`, `dns.hosts`, `wg0.conf`, SSH authorized keys),
-Save Changes, Save & Apply and Start/Stop/Restart/Run Status actions.
+interfaces, routes, clients), **Mesh**, **Monitoring** (CPU/memory/temperature, interface
+traffic, conntrack, ARP clients and radios), **Adaptive QoS / SQM** (including per-client
+limits), **Firewall & Port Forwarding**, **DNS Director** (including blocklist and
+per-client overrides), **WireGuard VPN** (including policy-routed clients), **Uptime Kuma**,
+**LAN & WAN**, **Firmware & CFE**, **SSH Access**, **Scheduled Reboot**, **Administration**
+(GUI settings, password change, typed-REBOOT confirmation, config backup sharing and
+clipboard JSON restore), **System Log**, **Addons** and **Tools**. Feature pages support
+enable/disable, every validated field, multi-line extra files (`dns.extra.conf`,
+`dns.hosts`, `wg0.conf`, SSH authorized keys), Save Changes, Save & Apply and
+Start/Stop/Restart/Run Status actions.
 
 The **Mesh** page reports controller and daughter topology, parent links, radios/bands,
 channel width/chanspec, SSID/BSSID, PHY type, backhaul PHY down/up rates and signal,

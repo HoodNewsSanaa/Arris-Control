@@ -1,4 +1,5 @@
 using Android.App;
+using Android.Content;
 using Android.Text;
 using Android.Views;
 using Android.Widget;
@@ -61,11 +62,14 @@ public sealed partial class MainActivity
         {
             case "dashboard": RenderCfwDashboard(data); break;
             case "mesh": RenderCfwMesh(data); break;
+            case "monitoring": RenderCfwMonitoring(data); break;
             case "qos": RenderCfwFeaturePage(page, "qos", data); break;
+            case "firewall": RenderCfwFeaturePage(page, "firewall", data); break;
             case "dns": RenderCfwFeaturePage(page, "dns", data); break;
             case "vpn": RenderCfwFeaturePage(page, "wireguard", data); break;
             case "uptime": RenderCfwFeaturePage(page, "uptime", data); break;
             case "ssh": RenderCfwFeaturePage(page, "ssh", data); break;
+            case "sched": RenderCfwFeaturePage(page, "sched", data); break;
             case "network": RenderCfwNetwork(data); break;
             case "firmware": RenderCfwFirmware(data); break;
             case "admin": RenderCfwAdmin(data); break;
@@ -286,6 +290,19 @@ public sealed partial class MainActivity
         Action(control, "Stop", () => RunCfwFeatureActionAsync(feature, "stop"), Tone.Danger);
         Action(control, "Restart", () => RunCfwFeatureActionAsync(feature, "restart"));
         Action(control, "Run Status", () => RunCfwFeatureActionAsync(feature, "status"));
+
+        if (feature == "wireguard")
+        {
+            var keyCard = Card("WireGuard Key Pair Generator", "Generates a key pair on the router for this session only. The private key is shown once and is never stored or logged; copy it into the wg0.conf [Interface] PrivateKey or a peer configuration, then clear it when done.");
+            Action(keyCard, "Generate Key Pair", async () =>
+            {
+                status.Text = "Generating a WireGuard key pair on the router.";
+                var result = await cfw!.WgKeypairAsync(lifetime.Token);
+                var keys = "PrivateKey = " + CfwVal(result, "private_key") + "\nPublicKey = " + CfwVal(result, "public_key") + "\n\n" + CfwVal(result, "notice");
+                await Message("WireGuard key pair", keys);
+                status.Text = "WireGuard key pair generated (not stored).";
+            });
+        }
     }
 
     async Task SaveCfwFeatureAsync(string feature, Switch enabledToggle, Dictionary<string, Func<string>> fieldGetters, Dictionary<string, Func<string>> extraGetters, bool apply)
@@ -375,6 +392,12 @@ public sealed partial class MainActivity
         CfwKv(systemCard, "Service scripts", "/usr/sbin/cfw-ctl, cfw-restore, cfw-gui.sh, cfw-ctl boot");
         CfwKv(systemCard, "Web server", "lighttpd 1.4.50 + php-cgi FastCGI (ARM32 userland)");
         Action(systemCard, "Reboot Router", () => CfwRebootAsync(), Tone.Danger);
+
+        var backupCard = Card("Configuration Backup & Restore", "Share or restore /data/cfw/etc text configuration files. Backups without secrets omit gui.passwd/SSH authorized keys and mask WireGuard keys and the Uptime Kuma push URL. Restore only writes allowlisted configuration paths.", chipText: "JSON bundle", chipColor: Palette.Accent);
+        Action(backupCard, "Share non-secret configuration backup", () => CfwShareBackupAsync(false), Tone.Primary);
+        Action(backupCard, "Share backup including secrets", () => CfwShareBackupAsync(true), Tone.Danger);
+        Action(backupCard, "Restore from clipboard JSON", CfwRestoreFromClipboardAsync);
+        backupCard.AddView(Label("For restore, copy a W30-CFW-ConfigBackup JSON bundle to the clipboard first. The administrator password hash is never restored here; change it from the password card.", 12, color: Palette.Muted));
     }
 
     async Task CfwRebootAsync()
@@ -447,6 +470,85 @@ public sealed partial class MainActivity
         foreach (var file in rows)
             CfwLine(files, CfwDisplay(CfwVal(file, "path")) + " | " + CfwVal(file, "size") + " bytes | mode " + CfwDisplay(CfwVal(file, "mode")) + " | " + CfwDisplay(CfwVal(file, "mtime")), mono: true);
         var notes = Card("Add-on notes", "Instead of Asus JFFS, W30 CFW keeps persistent configuration and scripts under /data/cfw on the writable UBI data volume. Configs are seeded from /usr/share/cfw/defaults on first use and preserved across boots. Boot hooks are plain rc3.d init scripts: S26cfw-restore and S71cfw (service bring-up through cfw-ctl boot).");
+    }
+
+    static long CfwLong(string value) => long.TryParse(value, out var parsed) ? parsed : 0;
+
+    void RenderCfwMonitoring(JsonObject data)
+    {
+        var cpu = data["cpu"] as JsonObject;
+        var memory = data["memory"] as JsonObject;
+        var summary = Card("Monitoring Snapshot", "CPU, memory, temperature, interface traffic, conntrack, clients and radios. Tap Refresh for a new snapshot.", chipText: CfwDisplay(CfwVal(data, "uptime_human")), chipColor: Palette.Accent);
+        var sample = cpu?["sample"] as JsonObject;
+        CfwKv(summary, "CPU model", CfwVal(cpu, "model"));
+        CfwKv(summary, "CPU cores / load", CfwVal(cpu, "cpus") + " cores | load " + CfwVal(cpu, "load1") + " / " + CfwVal(cpu, "load5") + " / " + CfwVal(cpu, "load15"));
+        CfwKv(summary, "CPU sample", "total " + CfwVal(sample, "total") + " ticks, idle " + CfwVal(sample, "idle"));
+        CfwKv(summary, "CPU temperature", CfwVal(cpu, "temp_c").Length > 0 ? CfwVal(cpu, "temp_c") + " C" : "Not reported");
+        CfwKv(summary, "Memory", CfwVal(memory, "used_human") + " / " + CfwVal(memory, "total_human") + " (" + CfwVal(memory, "used_percent") + "% used, " + CfwVal(memory, "available_human") + " available)");
+        CfwKv(summary, "Memory detail", "free " + CfwVal(memory, "free_kb") + " kB, buffers " + CfwVal(memory, "buffers_kb") + " kB, cached " + CfwVal(memory, "cached_kb") + " kB");
+        CfwKv(summary, "Uptime", CfwVal(data, "uptime_human") + " (" + CfwVal(data, "uptime_seconds") + " s)");
+        CfwKv(summary, "WAN interface", CfwVal(data, "wan_interface"));
+        CfwKv(summary, "Conntrack", CfwDisplay(CfwVal(data["conntrack"], "count")) + (CfwVal(data["conntrack"], "limit").Length > 0 ? " / " + CfwVal(data["conntrack"], "limit") : ""));
+        CfwKv(summary, "Clients / generated", CfwArray(data["clients"]).Count + " ARP clients | " + CfwVal(data, "generated_at"));
+
+        var interfaces = Card("Interface Traffic", "Counters from /proc/net/dev.");
+        foreach (var iface in CfwArray(data["interfaces"]))
+            CfwLine(interfaces, CfwDisplay(CfwVal(iface, "name")) + ": RX " + CfwProtocol.HumanBytes(CfwLong(CfwVal(iface, "rx_bytes"))) + " (" + CfwVal(iface, "rx_packets") + " pkts, " + CfwVal(iface, "rx_errors") + "/" + CfwVal(iface, "rx_dropped") + " err/drop) | TX " + CfwProtocol.HumanBytes(CfwLong(CfwVal(iface, "tx_bytes"))) + " (" + CfwVal(iface, "tx_packets") + " pkts, " + CfwVal(iface, "tx_errors") + "/" + CfwVal(iface, "tx_dropped") + " err/drop)", mono: true, selectable: true);
+
+        var wifi = Card("Wireless Radios", "Live radio and assoclist summary.");
+        var radios = CfwArray(data["wifi"]);
+        if (radios.Count == 0) wifi.AddView(Label("No wireless radios detected.", 13, color: Palette.Muted));
+        foreach (var radio in radios)
+            CfwLine(wifi, CfwDisplay(CfwVal(radio, "interface")) + " | " + CfwDisplay(CfwVal(radio, "ssid")) + " | " + CfwDisplay(CfwVal(radio, "band")) + " ch " + CfwDisplay(CfwVal(radio, "channel")) + "/" + CfwDisplay(CfwVal(radio, "width_mhz")) + " MHz | base rate " + CfwDisplay(CfwVal(radio, "rate_text")) + " | stations " + CfwDisplay(CfwVal(radio, "station_count")), mono: true, selectable: true);
+
+        var clients = Card("ARP Clients", "LAN hosts currently visible in the ARP table.");
+        var rows = CfwArray(data["clients"]);
+        if (rows.Count == 0) clients.AddView(Label("No ARP clients discovered.", 13, color: Palette.Muted));
+        foreach (var client in rows)
+            CfwLine(clients, CfwDisplay(CfwVal(client, "ip")) + " | " + CfwDisplay(CfwVal(client, "mac")) + " | " + CfwDisplay(CfwVal(client, "dev")) + " | " + CfwDisplay(CfwVal(client, "type")), mono: true, selectable: true);
+    }
+
+    async Task CfwShareBackupAsync(bool includeSecrets)
+    {
+        if (includeSecrets && !await Confirm("Share CFW backup including secrets?",
+            "The backup will include the WireGuard private/preshared keys, SSH authorized public keys and the Uptime Kuma push URL. Only share it with a destination you trust and delete it when no longer needed.", "Include secrets")) return;
+        status.Text = "Preparing CFW configuration backup.";
+        var backup = await cfw!.BackupConfigAsync(includeSecrets, lifetime.Token);
+        var bundle = new JsonObject
+        {
+            ["format"] = CfwVal(backup, "format"),
+            ["version"] = backup["version"]?.DeepClone(),
+            ["created_at"] = CfwVal(backup, "created_at"),
+            ["include_secrets"] = includeSecrets,
+            ["files"] = backup["files"]?.DeepClone(),
+        };
+        var send = new Intent(Intent.ActionSend);
+        send.SetType("text/plain");
+        send.PutExtra(Intent.ExtraSubject, "W30 CFW configuration backup" + (includeSecrets ? " (includes secrets)" : " (non-secret)"));
+        send.PutExtra(Intent.ExtraText, bundle.ToJsonString());
+        StartActivity(Intent.CreateChooser(send, "Share CFW configuration backup"));
+        status.Text = "CFW backup ready: " + ((backup["files"] as JsonObject)?.Count ?? 0) + " file(s), secrets " + (includeSecrets ? "included" : "masked/omitted") + ".";
+    }
+
+    async Task CfwRestoreFromClipboardAsync()
+    {
+        var clipboard = (Android.Content.ClipboardManager)GetSystemService(ClipboardService)!;
+        var text = clipboard.PrimaryClip?.GetItemAt(0)?.Text ?? "";
+        if (string.IsNullOrWhiteSpace(text)) throw new RouterException("Copy a CFW backup JSON text to the clipboard first, then tap Restore from clipboard JSON.");
+        JsonObject? backup;
+        try { backup = JsonNode.Parse(text) as JsonObject; }
+        catch (System.Text.Json.JsonException) { throw new RouterException("Clipboard text is not valid JSON. Copy the CFW backup JSON and try again."); }
+        if (backup is null || CfwVal(backup, "format") != "W30-CFW-ConfigBackup" || backup["files"] is not JsonObject files || files.Count == 0)
+            throw new RouterException("Clipboard JSON is not a W30-CFW-ConfigBackup bundle with files.");
+        var names = string.Join(", ", files.Select(pair => pair.Key));
+        if (!await Confirm("Restore CFW configuration?",
+            "This overwrites " + files.Count + " configuration file(s):\n" + names + "\n\nOnly allowlisted config paths are accepted. Services are not restarted automatically; restart them or reboot after restoring.", "Restore")) { status.Text = "Cancelled; nothing was restored."; return; }
+        status.Text = "Restoring CFW configuration files.";
+        var result = await cfw!.RestoreConfigAsync(backup, lifetime.Token);
+        dirty = false;
+        status.Text = "CFW configuration restored.";
+        await Message("CFW configuration restored", CfwVal(result, "message") + "\n\nRestart services or reboot to apply.");
+        ShowCfwPage(); await ReadCfw();
     }
 
     void RenderCfwMesh(JsonObject data)
