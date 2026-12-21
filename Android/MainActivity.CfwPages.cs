@@ -192,6 +192,21 @@ public sealed partial class MainActivity
         CfwKv(info, "UBI rootfs", "mtd=" + CfwVal(data["boot"], "ubi_mtd") + " block=" + CfwVal(data["boot"], "ubi_block"));
         CfwKv(info, "Bootstate", CfwVal(data["boot"], "bootstate"));
 
+        var stockUpdate = Card("Stock Update Source Check", "Optional read-only stock LCA UPDATE_ALL check. Sign in through Stock LCA Settings first; no download, upload or installation is performed.");
+        stockUpdate.AddView(Label("Reads the stock update status, current/upgrade version and source host only. Requires an active Stock LCA bridge session.", 12, color: Palette.Muted));
+        Action(stockUpdate, "Check Stock Update Source (Read-only)", async () =>
+        {
+            status.Text = "Checking stock update source (read-only).";
+            var result = await cfw!.FirmwareCheckAsync(lifetime.Token);
+            var output = "Status: " + CfwDisplay(CfwVal(result, "status")) +
+                "\nCurrent: " + CfwDisplay(CfwVal(result, "current_version")) +
+                "\nAvailable/upgrade: " + CfwDisplay(CfwVal(result, "upgrade_version")) +
+                "\nProgress: " + CfwDisplay(CfwVal(result, "percentage")) + "%" +
+                "\nSource host: " + CfwDisplay(CfwVal(result, "source_host")) +
+                "\n\n" + CfwDisplay(CfwVal(result, "message"));
+            CfwShowOutput("Stock update-source check (read-only)", output);
+        }, Tone.Primary);
+
         var arch = Card("CFE Validation Gate", "Signed manifest and duplicate-PEB architecture details.");
         if (data["architecture"] is JsonObject architecture)
             foreach (var kv in architecture) CfwKv(arch, kv.Key, Catalog.Text(kv.Value));

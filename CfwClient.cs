@@ -92,6 +92,7 @@ internal sealed class CfwClient : IDisposable
     public async Task<JsonObject> OverviewAsync(CancellationToken token = default) => await GetAsync("overview", null, token);
     public async Task<JsonObject> NetworkAsync(CancellationToken token = default) => await GetAsync("network", null, token);
     public async Task<JsonObject> FirmwareAsync(CancellationToken token = default) => await GetAsync("firmware", null, token);
+    public async Task<JsonObject> FirmwareCheckAsync(CancellationToken token = default) => await GetAsync("firmware_check", null, token);
     public async Task<JsonObject> AddonsAsync(CancellationToken token = default) => await GetAsync("addons", null, token);
     public async Task<JsonObject> MeshAsync(CancellationToken token = default) => await GetAsync("mesh", null, token);
     public async Task<JsonObject> MonitoringAsync(CancellationToken token = default) => await GetAsync("monitoring", null, token);

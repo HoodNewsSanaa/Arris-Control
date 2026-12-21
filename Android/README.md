@@ -78,6 +78,11 @@ enable/disable, every validated field, multi-line extra files (`dns.extra.conf`,
 `dns.hosts`, `wg0.conf`, SSH authorized keys), Save Changes, Save & Apply and
 Start/Stop/Restart/Run Status actions.
 
+**Firmware & CFE** includes a read-only **Check Stock Update Source** action that reads
+the stock LCA `UPDATE_ALL` status/current version/upgrade version/source host through
+the CFW Stock LCA bridge (sign in under Stock LCA Settings first). It never downloads,
+uploads or installs firmware.
+
 The **Mesh** page reports controller and daughter topology, parent links, radios/bands,
 channel width/chanspec, SSID/BSSID, PHY type, backhaul PHY down/up rates and signal,
 associated stations (RX/TX bitrate, nrate, timers) and clients. Link speeds are PHY rates
