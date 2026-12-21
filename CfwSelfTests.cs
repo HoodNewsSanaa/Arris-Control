@@ -53,6 +53,13 @@ internal static class CfwSelfTests
 
         var mesh = await client.MeshAsync();
         Check(mesh["ok"]!.GetValue<bool>() && mesh["nodes"] is JsonArray { Count: 2 }, "CFW mesh response was not parsed.");
+        var fwcheck = await client.FirmwareCheckAsync();
+        Check(handler.LastMethod == "GET" && handler.LastAction == "firmware_check" &&
+              fwcheck["ok"]?.GetValue<bool>() == true && fwcheck["read_only"]?.GetValue<bool>() == true &&
+              fwcheck["status"]?.GetValue<string>() == "Unknown" &&
+              fwcheck["current_version"]?.GetValue<string>() == "AXR.0814.240522.10" &&
+              fwcheck["source_host"]?.GetValue<string>() == "plt.surfboardconnect.com",
+              "firmware_check did not return the read-only stock update-source status.");
         var monitoring = await client.MonitoringAsync();
         Check(monitoring["ok"]!.GetValue<bool>() && monitoring["interfaces"] is JsonArray { Count: 1 } && monitoring["cpu"]?["sample"]?["total"]?.GetValue<long>() == 100, "CFW monitoring response was not parsed.");
         var backup = await client.BackupConfigAsync(false);
@@ -215,6 +222,8 @@ internal static class CfwSelfTests
                     return Json(new JsonObject { ["ok"] = true, ["rc"] = 0, ["output"] = "running" });
                 case "mesh":
                     return Json(new JsonObject { ["ok"] = true, ["nodes"] = new JsonArray(new JsonObject { ["name"] = "Main" }, new JsonObject { ["name"] = "Satellite 1" }), ["links"] = new JsonArray(), ["radios"] = new JsonArray() });
+                case "firmware_check":
+                    return Json(new JsonObject { ["ok"] = true, ["read_only"] = true, ["status"] = "Unknown", ["percentage"] = "0", ["current_version"] = "AXR.0814.240522.10", ["upgrade_version"] = "", ["source_host"] = "plt.surfboardconnect.com", ["message"] = "Read-only stock update-source check." });
                 case "monitoring":
                     return Json(new JsonObject { ["ok"] = true, ["cpu"] = new JsonObject { ["sample"] = new JsonObject { ["total"] = 100, ["idle"] = 50 } }, ["memory"] = new JsonObject { ["used_percent"] = 50.0 }, ["interfaces"] = new JsonArray(new JsonObject { ["name"] = "br0", ["rx_bytes"] = 1000, ["tx_bytes"] = 2000 }), ["clients"] = new JsonArray(), ["wifi"] = new JsonArray(), ["conntrack"] = new JsonObject { ["count"] = 3, ["limit"] = 1000 } });
                 case "wg_keypair":
