@@ -16,6 +16,7 @@ public sealed partial class MainActivity
         new("dashboard", "Network Map", "System status, memory, CPU, CFE rootfs gate, services and network overview."),
         new("mesh", "Mesh", "Detailed topology, radio bands, backhaul PHY speeds, associated stations and clients."),
         new("monitoring", "Monitoring", "Live CPU, memory, temperature, interface traffic, conntrack, clients and radios."),
+        new("monitor", "Monitoring History", "Bounded persistent monitoring samples in /data/cfw/logs/monitor.csv."),
         new("qos", "Adaptive QoS / SQM", "Shape WAN upload and download with HTB + SFQ, per-client limits and an IFB ingress redirect."),
         new("firewall", "Firewall & Port Forwarding", "WAN port forwards, DMZ host and WAN ping policy applied as iptables rules."),
         new("dns", "DNS Director", "Local dnsmasq interception, DHCP DNS steering, extra directives and static hosts."),
@@ -25,7 +26,9 @@ public sealed partial class MainActivity
         new("firmware", "Firmware & CFE", "Read-only CFW/stock versions, architecture details and stock-PEB self-restore status."),
         new("ssh", "SSH Access", "Dropbear key-only SSH, port/bind settings and explicit WAN access controls."),
         new("sched", "Scheduled Reboot", "Weekday/time router reboot schedule using the no-cron CFW loop service."),
-        new("admin", "Administration", "CFW Web GUI settings, administrator password, backup/restore and typed-confirmation reboot."),
+        new("notify", "Notifications", "Outbound JSON webhook notifications for service failures and scheduled reboot."),
+        new("stock", "Stock LCA Settings", "Use the full stock ARRIS settings editors (Wi-Fi, LAN/DHCP, firewall, parental, QoS, LED/time and more)."),
+        new("admin", "Administration", "CFW Web GUI settings, administrator password, two-factor, backup/restore and typed-confirmation reboot."),
         new("logs", "System Log", "Tail viewer for CFW, restore, dnsmasq, GUI and system logs."),
         new("addons", "Addons", "Built-in CFW service inventory and the /data/cfw persistent extension model."),
         new("tools", "Tools", "Fixed whitelist of read-only diagnostic commands; no arbitrary shell input."),
@@ -85,6 +88,11 @@ public sealed partial class MainActivity
                         if (!await CfwSetupDialogAsync(target, candidate)) { candidate.Dispose(); return; }
                         signedIn = true;
                     }
+                    catch (RouterException ex) when (ex.Code == "CFW_TOTP")
+                    {
+                        candidate.ClearSession();
+                        status.Text = "CFW two-factor code required.";
+                    }
                     catch (RouterException)
                     {
                         candidate.ClearSession();
@@ -97,7 +105,7 @@ public sealed partial class MainActivity
                     var loginSucceeded = false;
                     try
                     {
-                        await candidate.LoginAsync(entered.Value.User, entered.Value.Password, lifetime.Token);
+                        await candidate.LoginAsync(entered.Value.User, entered.Value.Password, lifetime.Token, entered.Value.Code);
                         loginSucceeded = true;
                     }
                     catch (RouterException ex) when (ex.Code == "CFW_SETUP")
@@ -151,20 +159,22 @@ public sealed partial class MainActivity
         return true;
     }
 
-    async Task<(string User, string Password)?> CfwLoginDialogAsync(string target)
+    async Task<(string User, string Password, string Code)?> CfwLoginDialogAsync(string target)
     {
         var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
-        form.AddView(Label("Router: " + target + ":" + CfwDefaultPort + "\nSign in with the CFW Web GUI administrator login. This is separate from the stock ARRIS local admin login.", 13));
+        form.AddView(Label("Router: " + target + ":" + CfwDefaultPort + "\nSign in with the CFW Web GUI administrator login. This is separate from the stock ARRIS local admin login. If two-factor authentication is enabled, enter the current 6-digit authenticator code.", 13));
         var user = Input(form, "CFW administrator username", "admin");
         var pass = Input(form, "CFW administrator password", secret: true);
+        var code = Input(form, "Two-factor code (leave blank if not enabled)", "");
+        code.InputType = InputTypes.ClassNumber;
         var done = new TaskCompletionSource<bool>();
         var dialog = new AlertDialog.Builder(this)!.SetTitle("CFW Web GUI sign in")!.SetView(CfwScrollForm(form))!
             .SetPositiveButton("Sign in", (_, _) => done.TrySetResult(true))!.SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
         dialog.CancelEvent += (_, _) => done.TrySetResult(false); dialog.Show();
         if (!await done.Task) return null;
-        var userName = user.Text?.Trim() ?? ""; var password = pass.Text ?? "";
+        var userName = user.Text?.Trim() ?? ""; var password = pass.Text ?? ""; var totp = code.Text?.Trim() ?? "";
         if (userName.Length == 0 || password.Length == 0) throw new RouterException("Enter the CFW administrator username and password.");
-        return (userName, password);
+        return (userName, password, totp);
     }
 
     void ShowCfwPage()
@@ -246,6 +256,8 @@ public sealed partial class MainActivity
             "dashboard" => await client.OverviewAsync(token),
             "mesh" => await client.MeshAsync(token),
             "monitoring" => await client.MonitoringAsync(token),
+            "monitor" => await client.FeatureConfigAsync("monitor", token),
+            "stock" => new JsonObject { ["ok"] = true },
             "qos" => await client.FeatureConfigAsync("qos", token),
             "firewall" => await client.FeatureConfigAsync("firewall", token),
             "dns" => await client.FeatureConfigAsync("dns", token),
@@ -253,6 +265,7 @@ public sealed partial class MainActivity
             "uptime" => await client.FeatureConfigAsync("uptime", token),
             "ssh" => await client.FeatureConfigAsync("ssh", token),
             "sched" => await client.FeatureConfigAsync("sched", token),
+            "notify" => await client.FeatureConfigAsync("notify", token),
             "network" => await client.NetworkAsync(token),
             "firmware" => await client.FirmwareAsync(token),
             "admin" => await client.SessionAsync(token),

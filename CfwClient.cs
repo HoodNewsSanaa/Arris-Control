@@ -63,13 +63,15 @@ internal sealed class CfwClient : IDisposable
         return response;
     }
 
-    public async Task<JsonObject> LoginAsync(string username, string password, CancellationToken token = default)
+    public async Task<JsonObject> LoginAsync(string username, string password, CancellationToken token = default, string? code = null)
     {
-        var response = await PostAsync("login", new JsonObject
+        var body = new JsonObject
         {
             ["username"] = username,
             ["password"] = password,
-        }, noCsrf: true, token);
+        };
+        if (!string.IsNullOrWhiteSpace(code)) body["code"] = code.Trim();
+        var response = await PostAsync("login", body, noCsrf: true, token);
         AdoptSession(response);
         return response;
     }
@@ -109,6 +111,15 @@ internal sealed class CfwClient : IDisposable
     }
     public async Task<JsonObject> WgKeypairAsync(CancellationToken token = default)
         => await PostAsync("wg_keypair", new JsonObject(), false, token);
+    public async Task<JsonObject> TestNotifyAsync(CancellationToken token = default)
+        => await PostAsync("test_notify", new JsonObject(), false, token);
+    public async Task<JsonObject> TwofaStatusAsync(CancellationToken token = default) => await GetAsync("twofa_status", null, token);
+    public async Task<JsonObject> TwofaSetupAsync(string currentPassword, CancellationToken token = default)
+        => await PostAsync("twofa_setup", new JsonObject { ["current"] = currentPassword }, false, token);
+    public async Task<JsonObject> TwofaEnableAsync(string currentPassword, string code, CancellationToken token = default)
+        => await PostAsync("twofa_enable", new JsonObject { ["current"] = currentPassword, ["code"] = code }, false, token);
+    public async Task<JsonObject> TwofaDisableAsync(string currentPassword, string code, CancellationToken token = default)
+        => await PostAsync("twofa_disable", new JsonObject { ["current"] = currentPassword, ["code"] = code }, false, token);
     public async Task<JsonObject> RestoreStatusAsync(CancellationToken token = default) => await GetAsync("restore_status", null, token);
     public async Task<JsonObject> LogsAsync(CancellationToken token = default) => await GetAsync("logs", null, token);
     public async Task<JsonObject> LogReadAsync(string id, CancellationToken token = default) => await GetAsync("log_read", new() { ["id"] = id }, token);
@@ -203,6 +214,8 @@ internal sealed class CfwClient : IDisposable
         {
             var message = Catalog.Text(parsed["error"]);
             if (message.Length == 0) message = $"CFW Web GUI returned HTTP {(int)reply.StatusCode}.";
+            if (parsed["totp_required"]?.GetValue<bool>() == true)
+                throw new RouterException("Two-factor authentication code required or invalid. Sign in again and enter the current 6-digit authenticator code. (" + message + ")", "CFW_TOTP");
             if (reply.StatusCode == HttpStatusCode.Unauthorized || parsed["auth_required"]?.GetValue<bool>() == true)
                 throw new RouterException("The CFW Web GUI session expired. Sign in again. (" + message + ")", "CFW_AUTH");
             if (parsed["setup_required"]?.GetValue<bool>() == true)

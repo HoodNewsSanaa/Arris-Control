@@ -63,6 +63,8 @@ public sealed partial class MainActivity
             case "dashboard": RenderCfwDashboard(data); break;
             case "mesh": RenderCfwMesh(data); break;
             case "monitoring": RenderCfwMonitoring(data); break;
+            case "monitor": RenderCfwFeaturePage(page, "monitor", data); break;
+            case "stock": RenderCfwStockBridgePage(); break;
             case "qos": RenderCfwFeaturePage(page, "qos", data); break;
             case "firewall": RenderCfwFeaturePage(page, "firewall", data); break;
             case "dns": RenderCfwFeaturePage(page, "dns", data); break;
@@ -70,6 +72,7 @@ public sealed partial class MainActivity
             case "uptime": RenderCfwFeaturePage(page, "uptime", data); break;
             case "ssh": RenderCfwFeaturePage(page, "ssh", data); break;
             case "sched": RenderCfwFeaturePage(page, "sched", data); break;
+            case "notify": RenderCfwFeaturePage(page, "notify", data); break;
             case "network": RenderCfwNetwork(data); break;
             case "firmware": RenderCfwFirmware(data); break;
             case "admin": RenderCfwAdmin(data); break;
@@ -291,6 +294,17 @@ public sealed partial class MainActivity
         Action(control, "Restart", () => RunCfwFeatureActionAsync(feature, "restart"));
         Action(control, "Run Status", () => RunCfwFeatureActionAsync(feature, "status"));
 
+        if (feature == "notify")
+        {
+            var notifyCard = Card("Test Notification", "Send a test JSON webhook POST using the saved WEBHOOK_URL. The URL/token is never shown in the output or log.");
+            Action(notifyCard, "Send Test Notification", async () =>
+            {
+                status.Text = "Sending test notification.";
+                var result = await cfw!.TestNotifyAsync(lifetime.Token);
+                await Message("Test notification", CfwDisplay(CfwVal(result, "output")) + "\n\nWebhook POST completed.");
+                status.Text = "Test notification sent.";
+            });
+        }
         if (feature == "wireguard")
         {
             var keyCard = Card("WireGuard Key Pair Generator", "Generates a key pair on the router for this session only. The private key is shown once and is never stored or logged; copy it into the wg0.conf [Interface] PrivateKey or a peer configuration, then clear it when done.");
@@ -393,12 +407,61 @@ public sealed partial class MainActivity
         CfwKv(systemCard, "Web server", "lighttpd 1.4.50 + php-cgi FastCGI (ARM32 userland)");
         Action(systemCard, "Reboot Router", () => CfwRebootAsync(), Tone.Danger);
 
+        var twofaCard = Card("Two-Factor Authentication (TOTP)", "Optional 6-digit authenticator code for the CFW administrator login. Setup returns a secret/otpauth URI once; add it to an authenticator, then enable with your current password and a current code. The secret is stored mode 600 in /data/cfw/etc/twofa.conf and never returned by status/login responses.");
+        Action(twofaCard, "1. Generate new 2FA secret", async () =>
+        {
+            var pass = await CfwPromptSecretAsync("Two-factor setup", "Enter the current CFW administrator password.", "Current password");
+            if (pass is null) return;
+            status.Text = "Generating a new TOTP secret.";
+            var result = await cfw!.TwofaSetupAsync(pass, lifetime.Token);
+            await Message("Two-factor secret (shown once)", "Secret: " + CfwVal(result, "secret") + "\n\nURI: " + CfwVal(result, "otpauth_uri") + "\n\n" + CfwVal(result, "message"));
+            status.Text = "Two-factor secret generated.";
+        });
+        Action(twofaCard, "2. Enable two-factor authentication", async () =>
+        {
+            var pass = await CfwPromptSecretAsync("Enable two-factor", "Enter the current CFW administrator password.", "Current password");
+            if (pass is null) return;
+            var code = await CfwPromptTextAsync("Enable two-factor", "Enter the current 6-digit authenticator code.");
+            if (string.IsNullOrWhiteSpace(code)) return;
+            status.Text = "Verifying two-factor code and enabling.";
+            var result = await cfw!.TwofaEnableAsync(pass, code.Trim(), lifetime.Token);
+            await Message("Two-factor authentication", CfwDisplay(CfwVal(result, "message")));
+            ShowCfwPage(); await ReadCfw();
+        });
+        Action(twofaCard, "3. Disable two-factor authentication", async () =>
+        {
+            var pass = await CfwPromptSecretAsync("Disable two-factor", "Enter the current CFW administrator password.", "Current password");
+            if (pass is null) return;
+            var code = await CfwPromptTextAsync("Disable two-factor", "Enter the current 6-digit authenticator code (required while enabled).");
+            if (code is null) return;
+            status.Text = "Disabling two-factor authentication.";
+            var result = await cfw!.TwofaDisableAsync(pass, code.Trim(), lifetime.Token);
+            await Message("Two-factor authentication", CfwDisplay(CfwVal(result, "message")));
+            ShowCfwPage(); await ReadCfw();
+        }, Tone.Danger);
+
         var backupCard = Card("Configuration Backup & Restore", "Share or restore /data/cfw/etc text configuration files. Backups without secrets omit gui.passwd/SSH authorized keys and mask WireGuard keys and the Uptime Kuma push URL. Restore only writes allowlisted configuration paths.", chipText: "JSON bundle", chipColor: Palette.Accent);
         Action(backupCard, "Share non-secret configuration backup", () => CfwShareBackupAsync(false), Tone.Primary);
         Action(backupCard, "Share backup including secrets", () => CfwShareBackupAsync(true), Tone.Danger);
         Action(backupCard, "Restore from clipboard JSON", CfwRestoreFromClipboardAsync);
         backupCard.AddView(Label("For restore, copy a W30-CFW-ConfigBackup JSON bundle to the clipboard first. The administrator password hash is never restored here; change it from the password card.", 12, color: Palette.Muted));
     }
+
+    async Task<string?> CfwPromptTextAsync(string title, string message, bool secret = false)
+    {
+        var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
+        form.AddView(Label(message, 14));
+        var field = Input(form, secret ? "Value (hidden)" : "Value", "", secret);
+        if (!secret) field.InputType = InputTypes.ClassNumber;
+        var done = new TaskCompletionSource<bool>();
+        var dialog = new AlertDialog.Builder(this)!.SetTitle(title)!.SetView(CfwScrollForm(form))!
+            .SetPositiveButton("OK", (_, _) => done.TrySetResult(true))!.SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
+        dialog.CancelEvent += (_, _) => done.TrySetResult(false); dialog.Show();
+        if (!await done.Task) return null;
+        return field.Text ?? "";
+    }
+
+    Task<string?> CfwPromptSecretAsync(string title, string message, string label) => CfwPromptTextAsync(title, message, secret: true);
 
     async Task CfwRebootAsync()
     {
@@ -506,6 +569,19 @@ public sealed partial class MainActivity
         if (rows.Count == 0) clients.AddView(Label("No ARP clients discovered.", 13, color: Palette.Muted));
         foreach (var client in rows)
             CfwLine(clients, CfwDisplay(CfwVal(client, "ip")) + " | " + CfwDisplay(CfwVal(client, "mac")) + " | " + CfwDisplay(CfwVal(client, "dev")) + " | " + CfwDisplay(CfwVal(client, "type")), mono: true, selectable: true);
+
+        var history = Card("Persisted History", "Latest 20 rows from /data/cfw/logs/monitor.csv. Enable and configure sampling on the Monitoring History page.", chipText: CfwArray(data["history"]).Count + " samples", chipColor: Palette.Accent);
+        var historyRows = CfwArray(data["history"]);
+        if (historyRows.Count == 0) history.AddView(Label("No persisted monitoring history yet (enable Monitoring History to collect samples).", 13, color: Palette.Muted));
+        foreach (var hist in historyRows.Skip(Math.Max(0, historyRows.Count - 20)).Reverse())
+        {
+            var total = CfwLong(CfwVal(hist, "mem_total"));
+            var avail = CfwLong(CfwVal(hist, "mem_avail"));
+            var memPct = total > 0 ? (total - avail) * 100.0 / total : 0;
+            var stamp = CfwLong(CfwVal(hist, "t"));
+            var timeText = stamp > 0 ? DateTimeOffset.FromUnixTimeSeconds(stamp).UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") : "-";
+            CfwLine(history, timeText + " UTC | mem " + memPct.ToString("0.0") + "% | temp " + CfwDisplay(CfwVal(hist, "temp_c")) + " C | load " + CfwVal(hist, "load1") + " | " + CfwDisplay(CfwVal(hist, "iface")) + " | RX " + CfwVal(hist, "rx_bytes") + " | TX " + CfwVal(hist, "tx_bytes"), mono: true, selectable: true);
+        }
     }
 
     async Task CfwShareBackupAsync(bool includeSecrets)
@@ -549,6 +625,14 @@ public sealed partial class MainActivity
         status.Text = "CFW configuration restored.";
         await Message("CFW configuration restored", CfwVal(result, "message") + "\n\nRestart services or reboot to apply.");
         ShowCfwPage(); await ReadCfw();
+    }
+
+    void RenderCfwStockBridgePage()
+    {
+        var card = Card("Stock ARRIS LCA settings", "The CFW Web GUI has an optional Stock LCA Settings bridge for allowlisted Wi-Fi, DHCP, WAN, parental, QoS, LED and timezone writes. On Android, the full stock ARRIS local API editor is available in the app's stock connection mode, including Wi-Fi, LAN/DHCP, firewall/ports, parental controls, device priority, LED/time, firmware status and diagnostics.", chipText: "Stock LCA HTTPS", chipColor: Palette.Accent);
+        Action(card, "Open stock ARRIS settings now", () => CfwOpenStockModeAsync(""), Tone.Primary);
+        card.AddView(Label("This verifies the stock local admin login, pins the router certificate and saves the encrypted stock credential separately from the CFW Web GUI login. The CFW Web GUI session is signed out when switching to stock mode.", 12, color: Palette.Muted));
+        var webCard = Card("CFW Web GUI stock bridge", "If you prefer the browser, open Stock LCA Settings in the CFW Web GUI and sign in with the stock local admin credentials there. Only allowlisted containers/fields are exposed, the password is not stored, and only a temporary stock session cookie is kept until logout or reboot.");
     }
 
     void RenderCfwMesh(JsonObject data)
@@ -630,7 +714,9 @@ public sealed partial class MainActivity
         add.AddView(Label("No physical daughter node has been paired in this build's tests. The stock mesh view refreshes from the controller and shows the new node only after its backhaul association is reported.", 12, color: Palette.Muted));
     }
 
-    async Task CfwStockMeshPairingAsync()
+    Task CfwStockMeshPairingAsync() => CfwOpenStockModeAsync("mesh");
+
+    async Task CfwOpenStockModeAsync(string targetPageId)
     {
         var target = cfw?.Address ?? throw new RouterException("Connect to the CFW Web GUI first.");
         var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
@@ -649,7 +735,10 @@ public sealed partial class MainActivity
         try { if (cfw is not null) await cfw.LogoutAsync(lifetime.Token); } catch (Exception) { }
         cfw?.Dispose(); cfw = null; currentCfwPage = null;
         await Connect(record);
-        currentPage = Catalog.Pages.First(p => p.Id == "mesh");
-        ShowRouter(); await Read();
+        if (targetPageId.Length > 0)
+        {
+            currentPage = Catalog.Pages.First(p => p.Id == targetPageId);
+            ShowRouter(); await Read();
+        }
     }
 }
