@@ -28,7 +28,7 @@ public sealed partial class MainActivity
         new("sched", "Scheduled Reboot", "Weekday/time router reboot schedule using the no-cron CFW loop service."),
         new("notify", "Notifications", "Outbound JSON webhook notifications for service failures and scheduled reboot."),
         new("stock", "Stock LCA Settings", "Use the full stock ARRIS settings editors (Wi-Fi, LAN/DHCP, firewall, parental, QoS, LED/time and more)."),
-        new("admin", "Administration", "CFW Web GUI settings, administrator password, two-factor, backup/restore and typed-confirmation reboot."),
+        new("admin", "Administration", "CFW Web GUI settings, administrator password, backup/restore and typed-confirmation reboot."),
         new("logs", "System Log", "Tail viewer for CFW, restore, dnsmasq, GUI and system logs."),
         new("addons", "Addons", "Built-in CFW service inventory and the /data/cfw persistent extension model."),
         new("tools", "Tools", "Fixed whitelist of read-only diagnostic commands; no arbitrary shell input."),
@@ -88,11 +88,6 @@ public sealed partial class MainActivity
                         if (!await CfwSetupDialogAsync(target, candidate)) { candidate.Dispose(); return; }
                         signedIn = true;
                     }
-                    catch (RouterException ex) when (ex.Code == "CFW_TOTP")
-                    {
-                        candidate.ClearSession();
-                        status.Text = "CFW two-factor code required.";
-                    }
                     catch (RouterException)
                     {
                         candidate.ClearSession();
@@ -105,7 +100,7 @@ public sealed partial class MainActivity
                     var loginSucceeded = false;
                     try
                     {
-                        await candidate.LoginAsync(entered.Value.User, entered.Value.Password, lifetime.Token, entered.Value.Code);
+                        await candidate.LoginAsync(entered.Value.User, entered.Value.Password, lifetime.Token);
                         loginSucceeded = true;
                     }
                     catch (RouterException ex) when (ex.Code == "CFW_SETUP")
@@ -159,22 +154,20 @@ public sealed partial class MainActivity
         return true;
     }
 
-    async Task<(string User, string Password, string Code)?> CfwLoginDialogAsync(string target)
+    async Task<(string User, string Password)?> CfwLoginDialogAsync(string target)
     {
         var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
-        form.AddView(Label("Router: " + target + ":" + CfwDefaultPort + "\nSign in with the CFW Web GUI administrator login. This is separate from the stock ARRIS local admin login. If two-factor authentication is enabled, enter the current 6-digit authenticator code.", 13));
+        form.AddView(Label("Router: " + target + ":" + CfwDefaultPort + "\nSign in with the CFW Web GUI administrator login. This is separate from the stock ARRIS local admin login.", 13));
         var user = Input(form, "CFW administrator username", "admin");
         var pass = Input(form, "CFW administrator password", secret: true);
-        var code = Input(form, "Two-factor code (leave blank if not enabled)", "");
-        code.InputType = InputTypes.ClassNumber;
         var done = new TaskCompletionSource<bool>();
         var dialog = new AlertDialog.Builder(this)!.SetTitle("CFW Web GUI sign in")!.SetView(CfwScrollForm(form))!
             .SetPositiveButton("Sign in", (_, _) => done.TrySetResult(true))!.SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
         dialog.CancelEvent += (_, _) => done.TrySetResult(false); dialog.Show();
         if (!await done.Task) return null;
-        var userName = user.Text?.Trim() ?? ""; var password = pass.Text ?? ""; var totp = code.Text?.Trim() ?? "";
+        var userName = user.Text?.Trim() ?? ""; var password = pass.Text ?? "";
         if (userName.Length == 0 || password.Length == 0) throw new RouterException("Enter the CFW administrator username and password.");
-        return (userName, password, totp);
+        return (userName, password);
     }
 
     void ShowCfwPage()
