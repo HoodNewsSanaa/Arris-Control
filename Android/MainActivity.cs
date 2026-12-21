@@ -31,6 +31,16 @@ public sealed partial class MainActivity : Activity
     bool busy, dirty;
     // Certificate pins seen by the last scan, so first-time verification requires the same certificate.
     readonly Dictionary<string, string> scannedPins = new(StringComparer.Ordinal);
+    // Stock containers owned by enabled CFW services when switching from CFW mode to
+    // the native stock editor; those stock editors stay hidden so one effect has one control.
+    readonly HashSet<string> cfwManagedStock = new(StringComparer.Ordinal);
+    static string CfwManagedFeatureName(string container) => container switch
+    {
+        "NETWORKDNS" => "DNS Director",
+        "PORTFORWARDING" => "Firewall & Port Forwarding",
+        "DEVICEPRIORITY" or "QoS" => "Adaptive QoS / SQM",
+        _ => "CFW",
+    };
     string scannedNetwork="";
     void CheckScanNetwork()
     {
@@ -461,6 +471,7 @@ public sealed partial class MainActivity : Activity
     async Task<bool> Discard() => !dirty || await Confirm("Unsaved changes", "Discard the edits on this page?", "Discard");
     void ShowConnect()
     {
+        cfwManagedStock.Clear();
         PrepareStockShell();
         Shell("Arris Control"); dirty = false; addressEdited = false;
         var prefs = GetSharedPreferences("connection", FileCreationMode.Private)!;
@@ -1215,8 +1226,17 @@ public sealed partial class MainActivity : Activity
             if (value is "DUAL" or "IPV4ONLY") Action(bridge, "Turn bypass ON", () => Save(section, new() { ["MODE"] = () => "BRIDGE" }), Tone.Danger);
             if (value == "BRIDGE") Action(bridge, "Turn bypass OFF · restore router mode", () => Save(section, new() { ["MODE"] = () => "DUAL" }), Tone.Primary);
         }
-        foreach (var section in Settings.Sections(snapshot).Where(s => currentPage.Id != "wifi" || s.Container is not ("WIFI_FH_BANDSTEERING" or "WIFI_FH_DFS"))) Editor(section);
-        foreach (var definition in Settings.Definitions.Where(d => d.Collection && snapshot.Data.ContainsKey(d.Key)))
+        var managedHere = Settings.Definitions
+            .Where(d => cfwManagedStock.Contains(d.Container) && d.Key.Length > 0 && currentPage.Keys.Contains(d.Key) && snapshot.Data.ContainsKey(d.Key))
+            .ToList();
+        if (managedHere.Count > 0)
+        {
+            var managed = Card("Managed by an enabled CFW feature", "The corresponding stock controls are hidden so the same effect is not configured twice. Disable the CFW feature first if you prefer to manage it with the stock setting.", chipText: "CFW owns this setting", chipColor: Palette.Warning);
+            foreach (var definition in managedHere)
+                managed.AddView(Label(definition.Title + " - managed by CFW " + CfwManagedFeatureName(definition.Container) + ".", 14));
+        }
+        foreach (var section in Settings.Sections(snapshot).Where(s => (currentPage.Id != "wifi" || s.Container is not ("WIFI_FH_BANDSTEERING" or "WIFI_FH_DFS")) && !cfwManagedStock.Contains(s.Container))) Editor(section);
+        foreach (var definition in Settings.Definitions.Where(d => d.Collection && snapshot.Data.ContainsKey(d.Key) && !cfwManagedStock.Contains(d.Container)))
             Action(content, "Add " + definition.Title.ToLowerInvariant(), () =>
             {
                 Editor(new(definition, definition.Container, -1, "", new JsonObject(), "New " + definition.Title), true);

@@ -64,7 +64,7 @@ public sealed partial class MainActivity
             case "mesh": RenderCfwMesh(data); break;
             case "monitoring": RenderCfwMonitoring(data); break;
             case "monitor": RenderCfwFeaturePage(page, "monitor", data); break;
-            case "stock": RenderCfwStockBridgePage(); break;
+            case "stock": RenderCfwStockBridgePage(data); break;
             case "qos": RenderCfwFeaturePage(page, "qos", data); break;
             case "firewall": RenderCfwFeaturePage(page, "firewall", data); break;
             case "dns": RenderCfwFeaturePage(page, "dns", data); break;
@@ -431,9 +431,9 @@ public sealed partial class MainActivity
 
     async Task CfwRebootAsync()
     {
-        var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
-        form.AddView(Label("This will reboot the router immediately. Type REBOOT in capitals to enable the action.", 14));
-        var field = Input(form, "Confirmation token", "");
+        var form = Column(); form.SetPadding(Dp(20), Dp(8), Dp(20), Dp(4));
+        form.AddView(Label("This will reboot the router immediately. Type REBOOT in capitals to enable the action.", 14, color: Color.White));
+        var field = CfwDialogInput(form, "Confirmation token", "");
         var done = new TaskCompletionSource<bool>();
         var dialog = new AlertDialog.Builder(this)!.SetTitle("Reboot Router")!.SetView(CfwScrollForm(form))!
             .SetPositiveButton("Reboot", (_, _) => done.TrySetResult(true))!.SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
@@ -593,12 +593,294 @@ public sealed partial class MainActivity
         ShowCfwPage(); await ReadCfw();
     }
 
-    void RenderCfwStockBridgePage()
+    static string CfwStockValue(JsonObject? item, string key)
     {
-        var card = Card("Stock ARRIS LCA settings", "The CFW Web GUI has an optional Stock LCA Settings bridge for allowlisted Wi-Fi, DHCP, WAN, parental, QoS, LED and timezone writes. On Android, the full stock ARRIS local API editor is available in the app's stock connection mode, including Wi-Fi, LAN/DHCP, firewall/ports, parental controls, device priority, LED/time, firmware status and diagnostics.", chipText: "Stock LCA HTTPS", chipColor: Palette.Accent);
-        Action(card, "Open stock ARRIS settings now", () => CfwOpenStockModeAsync(""), Tone.Primary);
-        card.AddView(Label("This verifies the stock local admin login, pins the router certificate and saves the encrypted stock credential separately from the CFW Web GUI login. The CFW Web GUI session is signed out when switching to stock mode.", 12, color: Palette.Muted));
-        var webCard = Card("CFW Web GUI stock bridge", "If you prefer the browser, open Stock LCA Settings in the CFW Web GUI and sign in with the stock local admin credentials there. Only allowlisted containers/fields are exposed, the password is not stored, and only a temporary stock session cookie is kept until logout or reboot.");
+        if (item is null) return "";
+        foreach (var kv in item)
+            if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)) return Catalog.Text(kv.Value);
+        return "";
+    }
+
+    static List<JsonArray> CfwPairs(JsonNode? node)
+        => node is JsonArray array ? array.OfType<JsonArray>().ToList() : [];
+
+    static List<JsonObject> CfwStockItems(JsonNode? raw) => raw switch
+    {
+        JsonArray array => array.OfType<JsonObject>().ToList(),
+        JsonObject obj => [obj],
+        _ => []
+    };
+
+    EditText CfwDialogInput(LinearLayout parent, string label, string text, bool secret = false)
+    {
+        parent.AddView(Label(label, 13, color: Color.LightGray));
+        var field = new EditText(this)
+        {
+            Text = text,
+            TextSize = 16,
+            InputType = secret ? InputTypes.ClassText | InputTypes.TextVariationPassword : InputTypes.ClassText | InputTypes.TextFlagNoSuggestions,
+        };
+        field.SetSingleLine(true);
+        field.SetTextColor(Color.White);
+        field.SetHintTextColor(Color.Gray);
+        field.Background = Surface(12, Color.Rgb(0x26, 0x26, 0x26), Color.Rgb(0x55, 0x55, 0x55), 1);
+        field.SetPadding(Dp(12), Dp(10), Dp(12), Dp(10));
+        field.SetMinHeight(Dp(52));
+        field.SaveEnabled = false;
+        parent.AddView(field, new LinearLayout.LayoutParams(-1, -2) { BottomMargin = Dp(12) });
+        return field;
+    }
+
+    Button CfwDialogButton(LinearLayout parent, string text, Func<Task> action, bool danger = false, int weight = 0)
+    {
+        var button = new Button(this) { Text = text, TextSize = 14, Gravity = GravityFlags.Center };
+        button.SetAllCaps(false);
+        button.StateListAnimator = null;
+        button.SetTextColor(danger ? Color.Rgb(0xF8, 0x51, 0x49) : Color.White);
+        button.Background = Surface(10, Color.Rgb(0x24, 0x24, 0x24), Color.Rgb(0x50, 0x50, 0x50), 1);
+        button.SetPadding(Dp(10), Dp(6), Dp(10), Dp(6));
+        button.SetMinHeight(Dp(50));
+        button.SetMinWidth(0); button.SetMinimumWidth(0);
+        button.Click += async (_, _) => { if (!busy) await Run(action); };
+        var lp = new LinearLayout.LayoutParams(weight > 0 ? 0 : -2, -2) { LeftMargin = Dp(4), RightMargin = Dp(4) };
+        if (weight > 0) lp.Weight = weight;
+        parent.AddView(button, lp);
+        return button;
+    }
+
+    void RenderCfwStockBridgePage(JsonObject data)
+    {
+        var bridgeStatus = data["status"] as JsonObject;
+        var schema = data["schema"] as JsonObject;
+        var authenticated = bridgeStatus is not null && CfwTrue(bridgeStatus, "authenticated");
+        var categories = CfwArray(schema?["categories"]);
+        var sessionCard = Card("Stock ARRIS LCA Bridge", "The optional CFW bridge to the stock LCA service on HTTPS port 50011. The stock password is used once and not stored; only a temporary stock session cookie stays on the router. Stock options that duplicate an enabled CFW feature are blocked here so the same effect is not configured twice.", chipText: authenticated ? "Stock LCA authenticated" : "Not signed in", chipColor: authenticated ? Palette.Success : Palette.Muted);
+        if (!authenticated)
+        {
+            var stockUser = Input(sessionCard, "Stock local admin username", "admin");
+            var stockPass = Input(sessionCard, "Stock local admin password (not the CFW password)", secret: true);
+            Action(sessionCard, "Sign in to Stock LCA", async () =>
+            {
+                var user = stockUser.Text?.Trim() ?? "";
+                var pass = stockPass.Text ?? "";
+                if (user.Length == 0 || pass.Length == 0) throw new RouterException("Enter the stock ARRIS local admin username and password.");
+                status.Text = "Signing in to the stock LCA bridge.";
+                try { await cfw!.StockLoginAsync(user, pass, lifetime.Token); }
+                catch { stockPass.Text = ""; throw; }
+                stockPass.Text = "";
+                dirty = false;
+                ShowCfwPage(); await ReadCfw();
+            }, Tone.Primary);
+            sessionCard.AddView(Label("Signing in here unlocks the allowlisted stock settings below, the Firmware & CFE stock update-source check, and stock EasyMesh/HNC data on the Mesh page. It does not change the CFW Web GUI login.", 12, color: Palette.Muted));
+        }
+        else
+        {
+            sessionCard.AddView(Label("Stock session active on the router until timeout, sign-out, reboot or CFW GUI restart.", 12, color: Palette.Muted));
+            Action(sessionCard, "Sign out of Stock LCA bridge", async () =>
+            {
+                await cfw!.StockLogoutAsync(lifetime.Token);
+                dirty = false;
+                ShowCfwPage(); await ReadCfw();
+            }, Tone.Danger);
+        }
+
+        var categoriesCard = Card("Stock Setting Categories", "Allowlisted stock containers only. A write fetches the current full container, merges the validated edits and posts the full object to stock LCA; reopen the category to read the applied values back. Locally active CFW DNS, firewall and QoS services own their conflicting stock settings.", chipText: categories.Count + " categories", chipColor: Palette.Accent);
+        if (!authenticated)
+        {
+            categoriesCard.AddView(Label("Sign in to Stock LCA above to list the stock categories and manage them without leaving CFW mode.", 13, color: Palette.Muted));
+        }
+        else if (categories.Count == 0)
+        {
+            categoriesCard.AddView(Label("The bridge returned no stock categories for this firmware.", 13, color: Palette.Muted));
+        }
+        else
+        {
+            foreach (var category in categories)
+            {
+                var label = CfwDisplay(CfwVal(category, "label"));
+                if (CfwTrue(category, "blocked"))
+                {
+                    categoriesCard.AddView(Label(label + " - Managed by CFW: " + CfwDisplay(CfwVal(category, "blocked_message")), 13, color: Palette.Warning));
+                    continue;
+                }
+                var cat = category;
+                Action(categoriesCard, (CfwTrue(cat, "collection") ? "Manage " : "Open ") + label, () => CfwStockOpenCategoryAsync(cat));
+            }
+        }
+
+        var stockModeCard = Card("Native stock connection mode", "The app's stock connection mode offers the full stock ARRIS local API editor, including Wi-Fi, LAN/DHCP, firewall/ports, parental controls, device priority, LED/time, firmware status and diagnostics. It verifies and pins the stock login separately from CFW.", chipText: "Stock LCA HTTPS", chipColor: Palette.Accent);
+        Action(stockModeCard, "Open stock ARRIS settings now", () => CfwOpenStockModeAsync(""), Tone.Primary);
+        stockModeCard.AddView(Label("Switching signs out the CFW Web GUI session. If a CFW DNS, firewall or QoS service is enabled, its conflicting stock editors stay hidden in stock mode so the same effect is not configured twice.", 12, color: Palette.Muted));
+    }
+
+    async Task CfwStockOpenCategoryAsync(JsonObject category)
+    {
+        var label = CfwDisplay(CfwVal(category, "label"));
+        status.Text = "Loading stock " + label + ".";
+        var result = await cfw!.StockGetAsync(CfwVal(category, "key"), lifetime.Token);
+        if (CfwTrue(category, "collection"))
+        {
+            await CfwStockCollectionDialogAsync(category, CfwStockItems(result["value"]));
+            return;
+        }
+        var item = result["value"] as JsonObject;
+        if (item is null && result["value"] is JsonArray array && array.Count > 0) item = array[0] as JsonObject;
+        if (item is null) throw new RouterException("Stock LCA did not return current values for " + label + ".");
+        await CfwStockEditItemAsync(category, item, adding: false, identity: CfwStockValue(item, "IDX"));
+    }
+
+    async Task CfwStockEditItemAsync(JsonObject category, JsonObject item, bool adding, string identity)
+    {
+        var container = CfwVal(category, "container");
+        var label = CfwDisplay(CfwVal(category, "label"));
+        var form = Column();
+        form.SetPadding(Dp(20), Dp(8), Dp(20), Dp(4));
+        var getters = new Dictionary<string, Func<string?>>(StringComparer.Ordinal);
+        foreach (var field in CfwArray(category["fields"]))
+        {
+            var key = CfwVal(field, "key");
+            var fieldLabel = CfwVal(field, "label");
+            if (fieldLabel.Length == 0) fieldLabel = key;
+            var type = CfwVal(field, "type");
+            var raw = CfwStockValue(item, key);
+            if (type == "toggle")
+            {
+                var toggle = new Switch(this)
+                {
+                    Text = fieldLabel + "  [" + key + "]",
+                    Checked = raw == "1" || raw.Equals("true", StringComparison.OrdinalIgnoreCase),
+                    TextSize = 15,
+                };
+                toggle.SetTextColor(Color.White);
+                toggle.SetPadding(0, Dp(8), 0, Dp(8));
+                toggle.SetMinHeight(Dp(52));
+                form.AddView(toggle);
+                getters[key] = () => toggle.Checked ? "1" : "0";
+            }
+            else if (type == "choice")
+            {
+                var pairs = CfwPairs(field["choices"]);
+                var labels = pairs.Select(p => p.Count > 1 ? Catalog.Text(p[1]) : Catalog.Text(p[0])).ToList();
+                var values = pairs.Select(p => p.Count > 0 ? Catalog.Text(p[0]) : "").ToList();
+                form.AddView(Label(fieldLabel + "  [" + key + "]", 13, color: Color.LightGray));
+                var spinner = new Spinner(this);
+                var adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, labels);
+                adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+                spinner.Adapter = adapter;
+                var selected = values.FindIndex(v => v == raw);
+                if (selected >= 0) spinner.SetSelection(selected);
+                form.AddView(spinner, new LinearLayout.LayoutParams(-1, -2) { BottomMargin = Dp(14) });
+                getters[key] = () => values.Count == 0 ? "" : values[Math.Clamp(spinner.SelectedItemPosition, 0, values.Count - 1)];
+            }
+            else
+            {
+                var secret = type == "password";
+                var caption = fieldLabel + "  [" + key + "]" + (secret && !adding ? " (leave blank to keep current)" : "");
+                var input = CfwDialogInput(form, caption, secret ? "" : raw, secret);
+                getters[key] = () => secret && string.IsNullOrEmpty(input.Text) ? null : (input.Text ?? "");
+            }
+        }
+        var done = new TaskCompletionSource<bool>();
+        var dialog = new AlertDialog.Builder(this)!.SetTitle(adding ? "Add " + label : "Edit " + label)!
+            .SetView(CfwScrollForm(form))!.SetPositiveButton(adding ? "Add" : "Save", (_, _) => done.TrySetResult(true))!
+            .SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
+        dialog.CancelEvent += (_, _) => done.TrySetResult(false);
+        dialog.Show();
+        if (!await done.Task)
+        {
+            status.Text = "Stock setting edit cancelled.";
+            if (CfwTrue(category, "collection"))
+            {
+                var current = await cfw!.StockGetAsync(CfwVal(category, "key"), lifetime.Token);
+                await CfwStockCollectionDialogAsync(category, CfwStockItems(current["value"]));
+            }
+            return;
+        }
+        var fields = new JsonObject();
+        foreach (var pair in getters)
+        {
+            var value = pair.Value();
+            if (value is not null) fields[pair.Key] = value;
+        }
+        if (fields.Count == 0) { status.Text = "No stock fields to save."; return; }
+        status.Text = "Saving stock " + label + ".";
+        var result = await cfw!.StockSetAsync(container, adding ? "ADD" : "MODIFY", fields, identity, lifetime.Token);
+        dirty = false;
+        if (CfwTrue(category, "collection"))
+        {
+            var fresh = await cfw.StockGetAsync(CfwVal(category, "key"), lifetime.Token);
+            await CfwStockCollectionDialogAsync(category, CfwStockItems(fresh["value"]), CfwVal(result, "message"));
+            return;
+        }
+        await Message("Stock LCA setting saved", (CfwVal(result, "message") + "\n\nReopen the category or refresh to read the applied values back.").Trim());
+        ShowCfwPage();
+        await ReadCfw();
+    }
+
+    async Task CfwStockCollectionDialogAsync(JsonObject category, List<JsonObject> items, string message = "")
+    {
+        var label = CfwDisplay(CfwVal(category, "label"));
+        var form = Column();
+        form.SetPadding(Dp(20), Dp(8), Dp(20), Dp(4));
+        if (message.Length > 0) form.AddView(Label(message, 13, color: Color.LightGray));
+        form.AddView(Label(items.Count + " existing item(s). Values are read from stock LCA; edits are merged with the full current item on the router.", 13, color: Color.LightGray));
+        AlertDialog? dialog = null;
+        if (items.Count == 0) form.AddView(Label("No items returned by stock LCA for this category.", 14, color: Color.White));
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var identity = CfwStockValue(item, "IDX");
+            var name = CfwStockValue(item, "ALIAS");
+            if (name.Length == 0) name = CfwStockValue(item, "DESCRIPTION");
+            if (name.Length == 0) name = CfwStockValue(item, "URL");
+            if (name.Length == 0) name = label + " " + (i + 1);
+            var summaryParts = new List<string>();
+            foreach (var field in CfwArray(category["fields"]))
+            {
+                var key = CfwVal(field, "key");
+                var value = CfwStockValue(item, key);
+                if (value.Length > 0 && CfwVal(field, "type") != "password") summaryParts.Add(key + "=" + value);
+            }
+            var row = Column();
+            row.SetPadding(0, Dp(6), 0, Dp(6));
+            row.AddView(Label(name, 15, true, Color.White));
+            row.AddView(Label(summaryParts.Count > 0 ? string.Join(" | ", summaryParts) : "(no mapped fields)", 12, color: Color.LightGray));
+            var buttons = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+            CfwDialogButton(buttons, "Edit", async () =>
+            {
+                dialog?.Dismiss();
+                await CfwStockEditItemAsync(category, item, adding: false, identity: identity);
+            }, weight: 1);
+            CfwDialogButton(buttons, "Delete", async () =>
+            {
+                dialog?.Dismiss();
+                await CfwStockDeleteItemAsync(category, name, identity);
+            }, danger: true, weight: 1);
+            row.AddView(buttons);
+            form.AddView(row);
+        }
+        var footer = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        CfwDialogButton(footer, "Add New", async () =>
+        {
+            dialog?.Dismiss();
+            await CfwStockEditItemAsync(category, new JsonObject(), adding: true, identity: "");
+        }, weight: 1);
+        CfwDialogButton(footer, "Close", () => { dialog?.Dismiss(); return Task.CompletedTask; }, weight: 1);
+        form.AddView(footer);
+        dialog = new AlertDialog.Builder(this)!.SetTitle(label)!.SetView(CfwScrollForm(form))!.Create()!;
+        dialog.Show();
+        await Task.CompletedTask;
+    }
+
+    async Task CfwStockDeleteItemAsync(JsonObject category, string name, string identity)
+    {
+        if (identity.Length == 0) throw new RouterException("This stock item has no IDX identifier; delete it in the stock UI.");
+        if (!await Confirm("Delete stock item?", "Delete " + name + " from " + CfwDisplay(CfwVal(category, "label")) + "? This writes directly to stock LCA.", "Delete"))
+        { status.Text = "Cancelled; nothing deleted."; return; }
+        status.Text = "Deleting stock item.";
+        var result = await cfw!.StockSetAsync(CfwVal(category, "container"), "DELETE", new JsonObject(), identity, lifetime.Token);
+        var fresh = await cfw.StockGetAsync(CfwVal(category, "key"), lifetime.Token);
+        await CfwStockCollectionDialogAsync(category, CfwStockItems(fresh["value"]), CfwVal(result, "message"));
     }
 
     void RenderCfwMesh(JsonObject data)
@@ -619,6 +901,46 @@ public sealed partial class MainActivity
         CfwKv(top, "Generated", CfwDisplay(CfwVal(data, "generated_at")));
         if (summary?["notes"] is JsonArray notes)
             foreach (var note in notes) CfwLine(top, "- " + Catalog.Text(note), mono: false);
+
+        var stockMesh = data["stock_mesh"] as JsonObject;
+        var stockAvailable = CfwTrue(stockMesh, "available");
+        var stockCard = Card("Stock EasyMesh / HNC Controller Data", "Stock LCA topology, backhaul rates, AutoOnboarding satellites and client steering. Requires a Stock LCA bridge session.", chipText: stockAvailable ? "stock LCA" : "not loaded", chipColor: stockAvailable ? Palette.Success : Palette.Muted);
+        if (stockAvailable)
+        {
+            var auto = stockMesh?["auto_onboarding"] as JsonObject;
+            CfwKv(stockCard, "Stock HNC network map", stockMesh?["networkmap"] is JsonObject ? "returned" : "not returned");
+            CfwKv(stockCard, "Auto-onboarding", "enable " + CfwDisplay(CfwVal(auto, "enable")) + " | agent timeout " + CfwDisplay(CfwVal(auto, "agent_timeout")) + "s");
+            CfwKv(stockCard, "Hidden backhaul SSID", CfwVal(stockMesh, "backhaul_ssid").Length > 0 ? CfwVal(stockMesh, "backhaul_ssid") : "Not reported");
+            CfwKv(stockCard, "Backhaul speedtest rows", stockMesh?["speedtestbh"] is not null ? "returned" : "not present");
+            var stockLinks = CfwArray(stockMesh?["linkspeed"]);
+            if (stockLinks.Count == 0) stockCard.AddView(Label("No LINKSPEEDBH rows returned by stock LCA.", 13, color: Palette.Muted));
+            foreach (var link in stockLinks)
+            {
+                var active = CfwVal(link, "active").ToLowerInvariant() is "true" or "1" ? "active" : "idle";
+                CfwLine(stockCard, "Backhaul " + active + ": " + CfwDisplay(CfwVal(link, "sta")) + " | MAC " + CfwDisplay(CfwVal(link, "mac")) +
+                    " | down " + CfwDisplay(CfwVal(link, "down_kbps")) + " kbps | up " + CfwDisplay(CfwVal(link, "up_kbps")) +
+                    " kbps | signal " + CfwDisplay(CfwVal(link, "signal")) + " | " + CfwDisplay(CfwVal(link, "opstandard")) +
+                    " | TX/RX rate " + CfwDisplay(CfwVal(link, "txrate")) + " / " + CfwDisplay(CfwVal(link, "rxrate")), mono: true, selectable: true);
+            }
+            var satellites = CfwArray(auto?["satellites"]);
+            if (satellites.Count == 0) stockCard.AddView(Label("No AutoOnboarding satellite entries returned.", 13, color: Palette.Muted));
+            foreach (var sat in satellites)
+                CfwLine(stockCard, "Satellite: " + CfwDisplay(CfwVal(sat, "serial")) + " | model " + CfwDisplay(CfwVal(sat, "model")) +
+                    " | WAN MAC " + CfwDisplay(CfwVal(sat, "wan_mac")) + " | BH MAC " + CfwDisplay(CfwVal(sat, "bh_mac")) +
+                    " | state " + CfwDisplay(CfwVal(sat, "state")), mono: true, selectable: true);
+            if (stockMesh?["client_steering"] is JsonObject steering)
+            {
+                if (steering.Count == 0) stockCard.AddView(Label("HNC client-steering fields not returned.", 13, color: Palette.Muted));
+                foreach (var kv in steering.Take(30))
+                    CfwLine(stockCard, "Client steering " + kv.Key + ": " + CfwDisplay(Catalog.Text(kv.Value)), mono: true, selectable: true);
+            }
+        }
+        else
+        {
+            var reason = CfwVal(stockMesh, "reason");
+            stockCard.AddView(Label((reason.Length > 0 ? reason : "Stock LCA bridge session not established.") +
+                " Sign in on Stock LCA Settings to load stock EasyMesh/HNC topology, backhaul rates, satellite inventory and client steering. The driver-derived view below remains available without it.", 13, color: Palette.Muted));
+        }
 
         var topology = Card("Topology", "Main controller and daughter nodes with parent links and backhaul details.");
         if (nodes.Count == 0) topology.AddView(Label("No mesh nodes were reported. The controller itself should still be listed; check lan/radios or use the stock LCA mesh view.", 13, color: Palette.Muted));
@@ -685,19 +1007,31 @@ public sealed partial class MainActivity
     async Task CfwOpenStockModeAsync(string targetPageId)
     {
         var target = cfw?.Address ?? throw new RouterException("Connect to the CFW Web GUI first.");
-        var form = Column(); form.SetPadding(Dp(20), Dp(4), Dp(20), Dp(4));
-        form.AddView(Label("Router: " + target + " (stock ARRIS LCA API on port 50011)\nEnter the stock ARRIS local administrator login. It is used once to pin the router certificate and save an encrypted credential for the Mesh and WOBA tools; it is not the CFW Web GUI password.", 13));
-        var user = Input(form, "Stock local admin username", "admin");
-        var pass = Input(form, "Stock local admin password (not Wi-Fi password)", secret: true);
+        var form = Column(); form.SetPadding(Dp(20), Dp(8), Dp(20), Dp(4));
+        form.AddView(Label("Router: " + target + " (stock ARRIS LCA API on port 50011)\nEnter the stock ARRIS local administrator login. It is used once to pin the router certificate and save an encrypted credential for the Mesh and WOBA tools; it is not the CFW Web GUI password.", 13, color: Color.White));
+        var user = CfwDialogInput(form, "Stock local admin username", "admin");
+        var pass = CfwDialogInput(form, "Stock local admin password (not Wi-Fi password)", "", secret: true);
         var done = new TaskCompletionSource<bool>();
-        var dialog = new AlertDialog.Builder(this)!.SetTitle("Stock LCA sign-in for mesh pairing")!.SetView(CfwScrollForm(form))!
-            .SetPositiveButton("Verify and open Mesh", (_, _) => done.TrySetResult(true))!.SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
+        var dialog = new AlertDialog.Builder(this)!.SetTitle("Stock LCA sign-in")!.SetView(CfwScrollForm(form))!
+            .SetPositiveButton("Verify and continue", (_, _) => done.TrySetResult(true))!.SetNegativeButton("Cancel", (_, _) => done.TrySetResult(false))!.Create()!;
         dialog.CancelEvent += (_, _) => done.TrySetResult(false); dialog.Show();
         if (!await done.Task) { status.Text = "Cancelled; nothing was sent."; return; }
         if (string.IsNullOrWhiteSpace(user.Text) || string.IsNullOrEmpty(pass.Text)) throw new RouterException("Enter the stock ARRIS local admin username and password.");
         status.Text = "Verifying the stock ARRIS local login and pinning its certificate.";
         var credential = new RouterCredential(user.Text.Trim(), pass.Text); pass.Text = "";
         var record = await LocalAdminAccess.LoginAndSaveAsync(target, credential, lifetime.Token);
+        var overview = await cfw!.OverviewAsync(lifetime.Token);
+        cfwManagedStock.Clear();
+        foreach (var service in CfwArray(overview["services"]))
+        {
+            if (!CfwTrue(service, "enabled")) continue;
+            switch (CfwVal(service, "id"))
+            {
+                case "dns": cfwManagedStock.Add("NETWORKDNS"); break;
+                case "firewall": cfwManagedStock.Add("PORTFORWARDING"); break;
+                case "qos": cfwManagedStock.Add("DEVICEIPRIORITY"); cfwManagedStock.Add("QoS"); break;
+            }
+        }
         try { if (cfw is not null) await cfw.LogoutAsync(lifetime.Token); } catch (Exception) { }
         cfw?.Dispose(); cfw = null; currentCfwPage = null;
         await Connect(record);

@@ -60,6 +60,32 @@ internal static class CfwSelfTests
               fwcheck["current_version"]?.GetValue<string>() == "AXR.0814.240522.10" &&
               fwcheck["source_host"]?.GetValue<string>() == "plt.surfboardconnect.com",
               "firmware_check did not return the read-only stock update-source status.");
+        var stockStatus = await client.StockStatusAsync();
+        Check(handler.LastAction == "stock_status" && stockStatus["authenticated"]?.GetValue<bool>() == true, "stock_status did not report the bridge session.");
+        var stockSchema = await client.StockSchemaAsync();
+        Check(handler.LastAction == "stock_schema" && stockSchema["categories"] is JsonArray { Count: 2 } &&
+              stockSchema["categories"]![1]!["blocked"]!.GetValue<bool>(), "stock_schema did not parse categories/conflict flags.");
+        var stockLogin = await client.StockLoginAsync("admin", "FictionalStockPass1!");
+        Check(handler.LastAction == "stock_login" && handler.LastMethod == "POST" && handler.LastBody?["csrf"]?.GetValue<string>() == "csrf-token-1" &&
+              handler.LastBody?["username"]?.GetValue<string>() == "admin" && handler.LastBody?["password"]?.GetValue<string>() == "FictionalStockPass1!" &&
+              stockLogin["ok"]?.GetValue<bool>() == true, "stock_login did not send the bridge credentials with CSRF.");
+        var stockValue = await client.StockGetAsync("WIFI_24G_ALL");
+        Check(handler.LastAction == "stock_get" && handler.LastRawQuery.Contains("key=WIFI_24G_ALL", StringComparison.Ordinal) &&
+              stockValue["value"]?["SSIDNAME"]?.GetValue<string>() == "Pomarancze", "stock_get did not request/parse the allowlisted container.");
+        var stockSetFields = new JsonObject { ["SSIDNAME"] = "Pomarancze", ["PASSPHRASE"] = "FictionalWifiPass1" };
+        var stockSet = await client.StockSetAsync("WIFI_24G", "MODIFY", stockSetFields, "1");
+        Check(handler.LastAction == "stock_set" && handler.LastBody?["csrf"]?.GetValue<string>() == "csrf-token-1" &&
+              handler.LastBody?["container"]?.GetValue<string>() == "WIFI_24G" && handler.LastBody?["operation"]?.GetValue<string>() == "MODIFY" &&
+              handler.LastBody?["identity"]?.GetValue<string>() == "1" && handler.LastBody?["fields"]?["SSIDNAME"]?.GetValue<string>() == "Pomarancze" &&
+              stockSet["ok"]?.GetValue<bool>() == true, "stock_set did not send the complete allowlisted write envelope.");
+        await client.StockLogoutAsync();
+        Check(handler.LastAction == "stock_logout" && handler.LastBody?["csrf"]?.GetValue<string>() == "csrf-token-1", "stock_logout did not use an authenticated POST.");
+        handler.StockSignedIn = false;
+        RouterException? missingStock = null;
+        try { await client.FirmwareCheckAsync(); } catch (RouterException ex) { missingStock = ex; }
+        Check(missingStock?.Code == "CFW_STOCK_AUTH" && missingStock.Message.Contains("stock LCA", StringComparison.OrdinalIgnoreCase) &&
+              client.Authenticated, "Missing stock bridge session was misreported as an expired CFW session.");
+        handler.StockSignedIn = true;
         var monitoring = await client.MonitoringAsync();
         Check(monitoring["ok"]!.GetValue<bool>() && monitoring["interfaces"] is JsonArray { Count: 1 } && monitoring["cpu"]?["sample"]?["total"]?.GetValue<long>() == 100, "CFW monitoring response was not parsed.");
         var backup = await client.BackupConfigAsync(false);
@@ -142,7 +168,7 @@ internal static class CfwSelfTests
         public string LastMethod = "", LastAction = "", LastRawQuery = "", LastCookie = "";
         public JsonObject? LastBody;
         public bool LastCsrfHeader;
-        public bool RejectLogin, ExpireSession;
+        public bool RejectLogin, ExpireSession, StockSignedIn = true;
         string? cookie;
         int sessionVersion;
 
@@ -223,7 +249,26 @@ internal static class CfwSelfTests
                 case "mesh":
                     return Json(new JsonObject { ["ok"] = true, ["nodes"] = new JsonArray(new JsonObject { ["name"] = "Main" }, new JsonObject { ["name"] = "Satellite 1" }), ["links"] = new JsonArray(), ["radios"] = new JsonArray() });
                 case "firmware_check":
+                    if (!StockSignedIn) return Json(new JsonObject { ["ok"] = false, ["auth_required"] = true, ["error"] = "stock LCA session not established; sign in first" }, 401);
                     return Json(new JsonObject { ["ok"] = true, ["read_only"] = true, ["status"] = "Unknown", ["percentage"] = "0", ["current_version"] = "AXR.0814.240522.10", ["upgrade_version"] = "", ["source_host"] = "plt.surfboardconnect.com", ["message"] = "Read-only stock update-source check." });
+                case "stock_status":
+                    return Json(new JsonObject { ["ok"] = true, ["authenticated"] = StockSignedIn });
+                case "stock_schema":
+                    return Json(new JsonObject { ["ok"] = true, ["categories"] = new JsonArray(
+                        new JsonObject { ["container"] = "WIFI_24G", ["key"] = "WIFI_24G_ALL", ["label"] = "Main Wi-Fi 2.4 GHz", ["blocked"] = false, ["fields"] = new JsonArray() },
+                        new JsonObject { ["container"] = "NETWORKDNS", ["key"] = "NETWORKDNS_ALL", ["label"] = "Stock WAN DNS servers", ["blocked"] = true, ["blocked_message"] = "Managed by CFW DNS Director." }) });
+                case "stock_login":
+                    StockSignedIn = true;
+                    return Json(new JsonObject { ["ok"] = true, ["message"] = "Stock LCA session established." });
+                case "stock_get":
+                    if (!StockSignedIn) return Json(new JsonObject { ["ok"] = false, ["auth_required"] = true, ["error"] = "stock LCA session not established; sign in first" }, 401);
+                    return Json(new JsonObject { ["ok"] = true, ["key"] = query.GetValueOrDefault("key", ""), ["value"] = new JsonObject { ["SSIDNAME"] = "Pomarancze" } });
+                case "stock_set":
+                    if (!StockSignedIn) return Json(new JsonObject { ["ok"] = false, ["auth_required"] = true, ["error"] = "stock LCA session not established; sign in first" }, 401);
+                    return Json(new JsonObject { ["ok"] = true, ["message"] = "Stock LCA setting saved.", ["container"] = LastBody?["container"]?.GetValue<string>() });
+                case "stock_logout":
+                    StockSignedIn = false;
+                    return Json(new JsonObject { ["ok"] = true, ["message"] = "Stock LCA session cleared." });
                 case "monitoring":
                     return Json(new JsonObject { ["ok"] = true, ["cpu"] = new JsonObject { ["sample"] = new JsonObject { ["total"] = 100, ["idle"] = 50 } }, ["memory"] = new JsonObject { ["used_percent"] = 50.0 }, ["interfaces"] = new JsonArray(new JsonObject { ["name"] = "br0", ["rx_bytes"] = 1000, ["tx_bytes"] = 2000 }), ["clients"] = new JsonArray(), ["wifi"] = new JsonArray(), ["conntrack"] = new JsonObject { ["count"] = 3, ["limit"] = 1000 } });
                 case "wg_keypair":

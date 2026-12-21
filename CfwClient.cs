@@ -93,6 +93,25 @@ internal sealed class CfwClient : IDisposable
     public async Task<JsonObject> NetworkAsync(CancellationToken token = default) => await GetAsync("network", null, token);
     public async Task<JsonObject> FirmwareAsync(CancellationToken token = default) => await GetAsync("firmware", null, token);
     public async Task<JsonObject> FirmwareCheckAsync(CancellationToken token = default) => await GetAsync("firmware_check", null, token);
+    public async Task<JsonObject> StockStatusAsync(CancellationToken token = default) => await GetAsync("stock_status", null, token);
+    public async Task<JsonObject> StockSchemaAsync(CancellationToken token = default) => await GetAsync("stock_schema", null, token);
+    public async Task<JsonObject> StockLoginAsync(string username, string password, CancellationToken token = default)
+        => await PostAsync("stock_login", new JsonObject { ["username"] = username, ["password"] = password }, false, token);
+    public async Task<JsonObject> StockLogoutAsync(CancellationToken token = default)
+        => await PostAsync("stock_logout", new JsonObject(), false, token);
+    public async Task<JsonObject> StockGetAsync(string key, CancellationToken token = default)
+        => await GetAsync("stock_get", new() { ["key"] = key }, token);
+    public async Task<JsonObject> StockSetAsync(string container, string operation, JsonObject fields, string identity = "", CancellationToken token = default)
+    {
+        var body = new JsonObject
+        {
+            ["container"] = container,
+            ["operation"] = operation,
+            ["fields"] = fields.DeepClone(),
+        };
+        if (identity.Length > 0) body["identity"] = identity;
+        return await PostAsync("stock_set", body, false, token);
+    }
     public async Task<JsonObject> AddonsAsync(CancellationToken token = default) => await GetAsync("addons", null, token);
     public async Task<JsonObject> MeshAsync(CancellationToken token = default) => await GetAsync("mesh", null, token);
     public async Task<JsonObject> MonitoringAsync(CancellationToken token = default) => await GetAsync("monitoring", null, token);
@@ -206,7 +225,13 @@ internal sealed class CfwClient : IDisposable
         {
             var message = Catalog.Text(parsed["error"]);
             if (message.Length == 0) message = $"CFW Web GUI returned HTTP {(int)reply.StatusCode}.";
-            if (reply.StatusCode == HttpStatusCode.Unauthorized || parsed["auth_required"]?.GetValue<bool>() == true)
+            var authRequired = parsed["auth_required"]?.GetValue<bool>() == true;
+            // The stock bridge reuses auth_required=true when its optional stock LCA
+            // session is missing. That is not an expired CFW Web GUI session.
+            var stockBridgeAction = action is "firmware_check" or "stock_get" or "stock_set" or "stock_login" or "stock_status" or "stock_schema" or "stock_logout";
+            if (authRequired && stockBridgeAction && message.Contains("stock LCA", StringComparison.OrdinalIgnoreCase))
+                throw new RouterException(message + " Sign in on Stock LCA Settings, then retry.", "CFW_STOCK_AUTH");
+            if (reply.StatusCode == HttpStatusCode.Unauthorized || authRequired)
                 throw new RouterException("The CFW Web GUI session expired. Sign in again. (" + message + ")", "CFW_AUTH");
             if (parsed["setup_required"]?.GetValue<bool>() == true)
                 throw new RouterException("The CFW Web GUI needs first-time administrator setup at http://" + Address + ":" + Port + "/.", "CFW_SETUP");

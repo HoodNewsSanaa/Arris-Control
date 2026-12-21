@@ -83,6 +83,20 @@ internal static class SelfTests
         Assert(Settings.Prepare(Def("WANSTATICIPV4"),"WANSTATICIPV4",wan,edits).Body.Contains("\"SUBNETMASK\":\"255.255.255.0\""),"Valid static WAN refused.");
         Refuses(()=>Settings.Prepare(Def("WANSTATICIPV4"),"WANSTATICIPV4",wan,new(edits){["GATEWAYIPV4"]=""}),"Static WAN without gateway accepted.");
         Refuses(()=>Settings.Prepare(Def("WANSTATICIPV4"),"WANSTATICIPV4",wan,new(edits){["SUBNETMASK"]="255.0.255.0"}),"Non-contiguous subnet mask accepted.");
+        // W31 stock LCA returns TIME_ALL under the TIME container, with TIMEZONE as
+        // descriptive metadata. Editing LOCALTIMEZONE must keep the full container.
+        var timeSnapshot=new Snapshot(new Page("device","Device","",["TIME_ALL"]),new(){
+            ["TIME_ALL"]=new JsonObject{["STATUS"]="OK",["TIME"]=new JsonObject{
+                ["CONTAINER"]="TIME",["LOCALTIMEZONE"]="-05:00",["AUTOENABLE"]="0",
+                ["DSTENABLE"]="1",["TIMEZONE"]="Eastern Time"}}},[],[],DateTimeOffset.Now);
+        var timeSections=Settings.Sections(timeSnapshot);
+        Assert(timeSections.Count==1 && timeSections[0].Container=="TIME" &&
+            Catalog.Text(timeSections[0].Baseline["LOCALTIMEZONE"])=="-05:00", "W31 TIME_ALL was not resolved under the TIME container.");
+        var timePlan=Settings.Prepare(Def("TIME"),"TIME",timeSections[0].Baseline,new(){["LOCALTIMEZONE"]="-04:00"});
+        var timeBody=JsonNode.Parse(timePlan.Body)!["REQUEST"]!["TIME"]!;
+        Assert(Catalog.Text(timeBody["LOCALTIMEZONE"])=="-04:00" && Catalog.Text(timeBody["CONTAINER"])=="TIME" &&
+            Catalog.Text(timeBody["TIMEZONE"])=="Eastern Time" && Catalog.Text(timeBody["AUTOENABLE"])=="0" &&
+            Catalog.Text(timeBody["DSTENABLE"])=="1", "W31 time-zone write lost the full TIME container or metadata.");
         // Blocked websites: plain domains only.
         var site=Settings.Prepare(Def("PC_URLS_BLOCKED"),"PC_URLS_BLOCKED",null,new(){["ENABLE"]="1",["URL"]="example.com"},"ADD",-1);
         Assert(site.Body.Contains("\"URL\":\"example.com\"") && site.Body.Contains("\"OPERTYPE\":\"ADD\""),"Blocked-site add envelope changed.");

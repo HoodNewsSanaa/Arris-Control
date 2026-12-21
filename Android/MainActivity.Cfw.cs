@@ -250,7 +250,7 @@ public sealed partial class MainActivity
             "mesh" => await client.MeshAsync(token),
             "monitoring" => await client.MonitoringAsync(token),
             "monitor" => await client.FeatureConfigAsync("monitor", token),
-            "stock" => new JsonObject { ["ok"] = true },
+            "stock" => await FetchCfwStockBridgeAsync(client, token),
             "qos" => await client.FeatureConfigAsync("qos", token),
             "firewall" => await client.FeatureConfigAsync("firewall", token),
             "dns" => await client.FeatureConfigAsync("dns", token),
@@ -267,6 +267,13 @@ public sealed partial class MainActivity
             "tools" => await client.ToolsAsync(token),
             _ => throw new RouterException("Unsupported CFW page.")
         };
+    }
+
+    async Task<JsonObject> FetchCfwStockBridgeAsync(CfwClient client, CancellationToken token)
+    {
+        var status = await client.StockStatusAsync(token);
+        var schema = await client.StockSchemaAsync(token);
+        return new JsonObject { ["ok"] = true, ["status"] = status.DeepClone(), ["schema"] = schema.DeepClone() };
     }
 
     void CfwShowOutput(string title, string text)

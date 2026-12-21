@@ -83,11 +83,26 @@ the stock LCA `UPDATE_ALL` status/current version/upgrade version/source host th
 the CFW Stock LCA bridge (sign in under Stock LCA Settings first). It never downloads,
 uploads or installs firmware.
 
+**Stock LCA Settings** in CFW mode signs in to the CFW Web GUI's optional stock bridge
+(HTTPS port 50011) without leaving CFW mode. The stock password is sent once and not
+stored; only the router-side temporary stock session cookie is kept. Allowlisted stock
+categories (Wi-Fi, DHCP, routing, parental controls, LED/time, port forwarding,
+reservations, blocked sites and more) open as validated editors, including add/edit/delete
+for collection rules. Categories that duplicate an enabled CFW DNS, firewall/QoS service
+are shown as **Managed by CFW** and cannot be edited there, so one effect has one control.
+The same bridge session unlocks stock EasyMesh/HNC data on the Mesh page and the read-only
+update-source check on Firmware & CFE. A separate action can still switch to the app's full
+native stock connection mode; when that switch comes from CFW mode, stock editors owned by
+enabled CFW DNS, firewall or QoS services stay hidden until the CFW service is disabled.
+
 The **Mesh** page reports controller and daughter topology, parent links, radios/bands,
 channel width/chanspec, SSID/BSSID, PHY type, backhaul PHY down/up rates and signal,
-associated stations (RX/TX bitrate, nrate, timers) and clients. Link speeds are PHY rates
-reported by the driver, not measured throughput. Daughter CPU temperatures appear only when
-a node reports thermal data to the controller. **Open stock mesh and daughter-node pairing
+associated stations (RX/TX bitrate, nrate, timers) and clients. When the Stock LCA bridge
+is signed in it also shows stock EasyMesh/HNC controller data: `LINKSPEEDBH` backhaul rates,
+AutoOnboarding satellite inventory, hidden backhaul SSID, client-steering fields and
+whether the stock HNC network map was returned. Link speeds are PHY rates reported by the
+driver, not measured throughput. Daughter CPU temperatures appear only when a node reports
+thermal data to the controller. **Open stock mesh and daughter-node pairing
 tools** verifies the stock LCA login, pins its certificate, saves it encrypted and opens the
 existing Mesh/WOBA tools to add a satellite. Stock LCA uses HTTPS port 50011 and keeps its
 certificate pin; only the CFW port 8080 path uses cleartext HTTP.

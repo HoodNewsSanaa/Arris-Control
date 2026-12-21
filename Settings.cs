@@ -73,8 +73,8 @@ internal static class Settings
             "DFS channels can be less crowded, but the router must leave them briefly when radar is detected."),
         new("WIFI_FAST_LANE_ALL","WIFI_FAST_LANE","Wi-Fi fast lane",[Toggle("ENABLE","Prioritize Wi-Fi traffic for fast-lane devices")]),
         new("LEDRING_ALL","LEDRING","Light ring",[Toggle("ENABLE","Light ring on"),Text("BRIGHTNESS","Brightness (0–100)","percent")],false,"",["CONTAINER"]),
-        new("TIME_ALL","TIMEZONE","Time zone",[Toggle("AUTOENABLE","Set time zone automatically"),Text("LOCALTIMEZONE","Time zone","timezone"),
-            Toggle("DSTENABLE","Daylight saving time")],false,"",["ENABLE"]),
+        new("TIME_ALL","TIME","Time zone",[Toggle("AUTOENABLE","Set time zone automatically"),Text("LOCALTIMEZONE","Time zone","timezone"),
+            Toggle("DSTENABLE","Daylight saving time")],false,"",["CONTAINER","TIMEZONE"]),
         new("WANSTATICIPV4_ALL","WANSTATICIPV4","Internet (WAN) IPv4",[
             new("DYNAMICV4","Address mode","choice",[new("1","Automatic (DHCP)"),new("0","Static")]),
             Text("WANIPV4ADDRESS","Static IPv4 address","ipv4"),Text("SUBNETMASK","Subnet mask","netmask"),
