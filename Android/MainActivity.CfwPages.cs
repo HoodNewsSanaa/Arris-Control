@@ -155,11 +155,11 @@ public sealed partial class MainActivity
             CfwLine(ifaces, CfwVal(iface, "name") + ": state " + CfwVal(iface, "state") + " | IPv4 " + CfwDisplay(CfwVal(iface, "primary_ipv4")) +
                 " | MAC " + CfwDisplay(CfwVal(iface, "mac")) + " | MTU " + CfwVal(iface, "mtu") + " | flags " + CfwVal(iface, "flags"));
 
-        var clients = Card("Connected Clients", "ARP-discovered LAN clients.");
+        var clients = Card("Connected Clients", "ARP-discovered LAN clients with DHCP lease hostnames when reported.");
         var clientRows = CfwArray(network["clients"]);
         if (clientRows.Count == 0) clients.AddView(Label("No ARP clients discovered. LAN hosts appear after they exchange traffic with the router.", 13, color: Palette.Muted));
         foreach (var client in clientRows)
-            CfwLine(clients, CfwVal(client, "ip") + " | " + CfwVal(client, "mac") + " | " + CfwVal(client, "dev") + " | " + CfwVal(client, "type"));
+            CfwLine(clients, CfwDisplay(CfwVal(client, "hostname")) + " | " + CfwVal(client, "ip") + " | " + CfwVal(client, "mac") + " | " + CfwVal(client, "dev") + " | " + CfwVal(client, "type"));
     }
 
     void RenderCfwNetwork(JsonObject data)
@@ -530,11 +530,11 @@ public sealed partial class MainActivity
         foreach (var radio in radios)
             CfwLine(wifi, CfwDisplay(CfwVal(radio, "interface")) + " | " + CfwDisplay(CfwVal(radio, "ssid")) + " | " + CfwDisplay(CfwVal(radio, "band")) + " ch " + CfwDisplay(CfwVal(radio, "channel")) + "/" + CfwDisplay(CfwVal(radio, "width_mhz")) + " MHz | base rate " + CfwDisplay(CfwVal(radio, "rate_text")) + " | stations " + CfwDisplay(CfwVal(radio, "station_count")), mono: true, selectable: true);
 
-        var clients = Card("ARP Clients", "LAN hosts currently visible in the ARP table.");
+        var clients = Card("ARP Clients", "LAN hosts currently visible in the ARP table, joined with DHCP lease hostnames when reported.");
         var rows = CfwArray(data["clients"]);
         if (rows.Count == 0) clients.AddView(Label("No ARP clients discovered.", 13, color: Palette.Muted));
         foreach (var client in rows)
-            CfwLine(clients, CfwDisplay(CfwVal(client, "ip")) + " | " + CfwDisplay(CfwVal(client, "mac")) + " | " + CfwDisplay(CfwVal(client, "dev")) + " | " + CfwDisplay(CfwVal(client, "type")), mono: true, selectable: true);
+            CfwLine(clients, CfwDisplay(CfwVal(client, "hostname")) + " | " + CfwDisplay(CfwVal(client, "ip")) + " | " + CfwDisplay(CfwVal(client, "mac")) + " | " + CfwDisplay(CfwVal(client, "dev")) + " | " + CfwDisplay(CfwVal(client, "type")), mono: true, selectable: true);
 
         var history = Card("Persisted History", "Latest 20 rows from /data/cfw/logs/monitor.csv. Enable and configure sampling on the Monitoring History page.", chipText: CfwArray(data["history"]).Count + " samples", chipColor: Palette.Accent);
         var historyRows = CfwArray(data["history"]);

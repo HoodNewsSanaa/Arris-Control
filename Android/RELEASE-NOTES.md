@@ -1,3 +1,11 @@
+Android 0.5.5 shows client hostnames on the CFW Network and Monitoring pages.
+
+- **Client hostnames:** CFW Network → Connected Clients and Monitoring → ARP Clients now display the DHCP lease hostname alongside the client's IP address, MAC address, interface and type. A missing hostname is shown as `-` instead of hiding the column. The Mesh clients list continues to use the same joined name data.
+- **Requires matching CFW router backend:** the names come from the CFW Web GUI backend reading the stock DHCP lease file (`/data/udhcpd.leases`) and joining it with `/proc/net/arp`. Update the CFW backend/rootfs paired with this app for hostnames to appear (the app change alone only adds the display column).
+- **Tests:** the CFW PHP unit suite covers stock lease-file discovery, lease parsing, newest-lease selection, ARP client hostname joining and Mesh host-map joining; the Android project compiles against the updated CFW pages.
+
+Includes Android 0.5.4 direct Bluetooth satellite pairing and all 0.5.3 CFW/stock parity fixes.
+
 Android 0.5.4 adds direct satellite pairing over Bluetooth.
 
 - **Direct satellite pairing:** Mesh → Add a mesh node can now provision a new satellite without the satellite's default Wi-Fi password, phone LAN or manual WOBA reachability. It mirrors the official SURFboard Central 4.3.5 Bluetooth flow: inspect the satellite identity/role, switch `OB` → `EXTENDER` over `aa07` and confirm by read-back, write the controller's hidden backhaul SSID and passphrase in 16-character fragments (`ab16`..`ab13`, then `ab1a`..`ab17`, P14 → P11; P11 commits), and optionally set a new satellite local admin login (`SET:1`/`SET:2`, `ab20`..`ab1d`). It never sends `SETOBCOMPLETE` for pairing and never retries a lost acknowledgement.

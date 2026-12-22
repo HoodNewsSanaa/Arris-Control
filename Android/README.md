@@ -76,7 +76,9 @@ per-client overrides), **WireGuard VPN** (including policy-routed clients), **Up
 clipboard JSON restore), **System Log**, **Addons** and **Tools**. Feature pages support
 enable/disable, every validated field, multi-line extra files (`dns.extra.conf`,
 `dns.hosts`, `wg0.conf`, SSH authorized keys), Save Changes, Save & Apply and
-Start/Stop/Restart/Run Status actions.
+Start/Stop/Restart/Run Status actions. Connected-client lists on the CFW Network and
+Monitoring pages show the DHCP lease hostname next to each client's IP address, MAC
+address, interface and type when the CFW router backend reports it.
 
 **Firmware & CFE** includes a read-only **Check Stock Update Source** action that reads
 the stock LCA `UPDATE_ALL` status/current version/upgrade version/source host through
