@@ -16,6 +16,8 @@ def adb(*args):
     return subprocess.check_output(['adb', *args], text=True, stderr=subprocess.STDOUT)
 
 
+print('::notice title=Android smoke test::Starting APK install and self-test', flush=True)
+
 temporary = tempfile.TemporaryDirectory()
 certificate = str(Path(temporary.name) / 'fixture.crt')
 private_key = str(Path(temporary.name) / 'fixture.key')
