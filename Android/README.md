@@ -143,8 +143,10 @@ without writing. Check the Selected satellite card and **View Bluetooth diagnost
   onboarding service and OBAStatus pairing LED active until onboarding is marked
   complete. This optional final step matches SURFBoard Central's placement flow; it
   stops the pairing LED and disables the satellite's WOBA/onboarding Wi-Fi, without
-  changing mesh membership, backhaul or Wi-Fi settings. It is never sent during pairing
-  and is not available until the controller reports the join as verified.
+  changing mesh membership, backhaul or Wi-Fi settings. It is never sent during pairing.
+  For identity-less units paired before this verification existed, the same card can be
+  unlocked manually only when Mesh already shows an active satellite and you confirm the
+  selected EXTENDER is that node.
 
 ### WOBA local admin setup
 

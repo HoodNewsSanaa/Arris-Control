@@ -93,4 +93,16 @@ internal static class SatelliteJoin
             return new(false, "Backhaul seen - topology unverified", "An active backhaul association appeared for the new node, but the joined topology entry was not confirmed.");
         return new(false, "New node found - verification incomplete", "A new node appeared in the controller data, but neither the topology entry nor an active backhaul association was confirmed. A discovery-table entry alone is not proof of joining.");
     }
+
+    /// <summary>
+    /// Mesh satellites that currently appear as topology routers with an active wireless
+    /// backhaul. Used only to show explicit manual verification context for a satellite
+    /// whose identity reads were unavailable (the app cannot correlate it automatically).
+    /// </summary>
+    public static IReadOnlyList<MeshRouter> ActiveSatellites(Snapshot snapshot, CredentialRecord controller)
+    {
+        var mesh = MeshTopology.Parse(snapshot, controller);
+        return mesh.Routers.Where(n => !n.Controller && n.InTopology &&
+            mesh.Links.Any(l => l.Parent == controller.Serial && l.Child == n.Id && l.Source.StartsWith("LINKSPEEDBH_ALL", StringComparison.Ordinal))).ToArray();
+    }
 }

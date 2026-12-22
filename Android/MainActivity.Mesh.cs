@@ -355,20 +355,31 @@ public sealed partial class MainActivity
             verification.AddView(Label(checkedJoin.State,20,true,color:checkedJoin.Joined?Palette.Success:Palette.Warning));
             verification.AddView(Label(checkedJoin.Detail,14));
         }
-        if(setup.Target is not null && setup.Device is not null && setup.Result is { Joined: true })
+        var activeSatellites=setup.Target is { Serial.Length: 0, Mac.Length: 0 } && setup.Inspection is not null
+            ? SatelliteJoin.ActiveSatellites(snapshot,controller) : [];
+        var completionReady=setup.Target is not null && setup.Device is not null && setup.Result is { Joined: true };
+        var manualCompletion=!completionReady && setup.Target is { Serial.Length: 0, Mac.Length: 0 } && setup.Device is not null
+            && activeSatellites.Count>0 && setup.Inspection is { } completionInspection
+            && SatelliteBleProtocol.NormalizeRole(completionInspection.Role)==SatelliteBleProtocol.RoleExtender;
+        if(completionReady || manualCompletion)
         {
             var completion=Card("5 - Finish satellite onboarding and stop the pairing LED",
-                "The join is verified. Stock obagent keeps its Bluetooth onboarding service running and shows the OBAStatus pairing LED until onboarding is marked complete. This optional final step mirrors SURFboard Central's placement flow and sends SETOBCOMPLETE once over Bluetooth. It stops the pairing LED and disables the satellite's WOBA/Bluetooth onboarding service; mesh membership, backhaul and Wi-Fi settings are not changed.");
+                completionReady
+                    ? "The join is verified. Stock obagent keeps its Bluetooth onboarding service running and shows the OBAStatus pairing LED until onboarding is marked complete. This optional final step mirrors SURFboard Central's placement flow and sends SETOBCOMPLETE once over Bluetooth. It stops the pairing LED and disables the satellite's WOBA/Bluetooth onboarding service; mesh membership, backhaul and Wi-Fi settings are not changed."
+                    : "Serial and WAN MAC reads were unavailable, so this app cannot automatically match this Bluetooth unit to a Mesh node. Mesh currently reports an active satellite node. If you verified that node is this selected Bluetooth unit, you can send SETOBCOMPLETE once to stop its pairing LED and Bluetooth onboarding service. Mesh membership, backhaul and Wi-Fi settings are not changed.");
             if(setup.CompletionSent)
                 completion.AddView(Label(setup.CompletionStatus,14,color:setup.CompletionStatus.StartsWith("SETOBCOMPLETE was acknowledged")?Palette.Success:Palette.Warning));
             else
             {
-                Action(completion,"Finish onboarding and stop pairing LED",async()=>
+                Action(completion,manualCompletion?"Finish onboarding (I verified Mesh)":"Finish onboarding and stop pairing LED",async()=>
                 {
                     var device=setup.Device!; var target=setup.Target!;
-                    var label=target.Serial.Length>0?target.ToString():target.Model+" ? "+(target.Mac.Length>0?"serial unavailable - "+target.Mac:"Bluetooth identity unavailable");
+                    var label=target.Serial.Length>0?target.ToString():target.Model+" - "+(target.Mac.Length>0?"serial unavailable - "+target.Mac:"Bluetooth identity unavailable");
+                    var meshContext=manualCompletion
+                        ? "Automatic identity matching is unavailable. Mesh reports these active satellite node(s): "+string.Join(", ",activeSatellites.Select(n=>n.Name+(n.Address.Length>0?" at "+n.Address:"")))+". Confirm Mesh shows the satellite you selected over Bluetooth.\n\n"
+                        : "";
                     if(!await Confirm("Finish satellite onboarding?",
-                        "Target: "+label+"\n\nSend SETOBCOMPLETE once over Bluetooth. Stock obagent marks onboarding complete, starts its shutdown timer, stops the Bluetooth onboarding service and turns off the pairing LED event. WOBA/onboarding Wi-Fi will be unavailable afterwards. Mesh membership, backhaul and Wi-Fi settings stay unchanged. No retry is attempted.","Send completion once"))return;
+                        "Target: "+label+"\n\n"+meshContext+"Send SETOBCOMPLETE once over Bluetooth. Stock obagent marks onboarding complete, starts its shutdown timer, stops the Bluetooth onboarding service and turns off the pairing LED event. WOBA/onboarding Wi-Fi will be unavailable afterwards. Mesh membership, backhaul and Wi-Fi settings stay unchanged. No retry is attempted.","Send completion once"))return;
                     ble?.Dispose(); ble=new BleManager(this);
                     SatelliteBleCompletion? completionSession=null;
                     try
@@ -389,7 +400,9 @@ public sealed partial class MainActivity
                     status.Text=setup.CompletionStatus;
                     ShowAddNode(snapshot);
                 },Tone.Danger);
-                completion.AddView(Label("Only available after a verified join. SETOBCOMPLETE is never part of the pairing writes and must not be sent to force a join.",12,color:Palette.Muted));
+                completion.AddView(Label(manualCompletion
+                    ? "Manual-verification path: only use it when Mesh confirms this selected EXTENDER is joined. SETOBCOMPLETE is never part of pairing writes and must not be sent to force a join."
+                    : "Only available after a verified join. SETOBCOMPLETE is never part of the pairing writes and must not be sent to force a join.",12,color:Palette.Muted));
             }
         }
         Action(content,"Refresh controller flags, mesh and discovery status",async()=>
