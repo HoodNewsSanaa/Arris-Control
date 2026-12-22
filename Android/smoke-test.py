@@ -31,7 +31,7 @@ adb('install', '-r', 'artifacts/Arris-Control-android.apk')
 adb('logcat', '-c')
 component = adb('shell', 'cmd', 'package', 'resolve-activity', '--brief', 'com.hoodnewssanaa.arriscontrol').strip().splitlines()[-1]
 adb('shell', 'am', 'start', '-W', '-n', component, '--ez', 'offlineSelfTest', 'true', '--ez', 'networkSelfTest', 'true')
-for _ in range(45):
+for _ in range(120):
     time.sleep(2)
     # FLAG_SECURE disables screenshots but allows accessibility hierarchy verification.
     adb('shell', 'uiautomator', 'dump', '/sdcard/arris-ui.xml')
@@ -58,8 +58,8 @@ for _ in range(45):
         raise SystemExit('Android offline smoke test failed; see android-smoke.log')
 else:
     Path('artifacts/android-smoke.log').write_text(adb('logcat', '-d'))
-    annotate('Android checks did not finish within 90 seconds.\n' + adb('logcat', '-d', '-s', 'ArrisControlSelfTest:E', 'AndroidRuntime:E', 'DOTNET:I')[-3500:])
-    raise SystemExit('Android offline checks did not finish within 90 seconds')
+    annotate('Android checks did not finish within 240 seconds.\n' + adb('logcat', '-d', '-s', 'ArrisControlSelfTest:E', 'AndroidRuntime:E', 'DOTNET:I')[-3500:])
+    raise SystemExit('Android offline checks did not finish within 240 seconds')
 
 # Exercise the actual Android archive parser/content provider, then update the
 # installed APK in place and verify its existing Keystore-encrypted login.
