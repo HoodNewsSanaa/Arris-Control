@@ -1,0 +1,196 @@
+using System.Text;
+
+namespace ArrisControl;
+
+/// <summary>
+/// Offline fixtures for direct satellite pairing over Bluetooth. No radio, router or
+/// controller is contacted. The fake wire mirrors the obagent role/backhaul behavior:
+/// writing aa07=EXTENDER changes the reported mode and writing ab17 commits the backhaul.
+/// </summary>
+internal static class SatelliteBleSelfTests
+{
+    static readonly CloudDevice Target = new("W31", "SATELLITE001", "001122334466");
+    const string Ssid = "ARRISBH-B4013DF9C00AE781";
+    const string Psk = "3F23B135F4E20E85";
+    static readonly RouterCredential Admin = new("localadmin", "Fictional-Admin-42!");
+
+    static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+    static void Refuse(Action action, string message)
+    {
+        try { action(); } catch (RouterException) { return; }
+        throw new InvalidOperationException(message);
+    }
+    static async Task RefuseAsync(Func<Task> action, string message)
+    {
+        try { await action(); } catch (Exception ex) when (ex is RouterException or OperationCanceledException) { return; }
+        throw new InvalidOperationException(message);
+    }
+
+    sealed class FakeWire : IBleSetupWire
+    {
+        public string AppName = "maxrouter", Serial = Target.Serial, Mac = Target.Mac;
+        public string State = "PAIRING", Upgrade = "LatestSoftwareInstalled", Mode = "OB";
+        public readonly HashSet<string> Missing = new(StringComparer.OrdinalIgnoreCase);
+        public readonly List<BleSetupWrite> Writes = new();
+        public readonly List<string> Reads = new();
+        public int FailWrite;
+        public bool AcknowledgeRoleWithoutChangingMode;
+        public bool CanWrite(string uuid) => !Missing.Contains(uuid);
+        public Task<byte[]> ReadAsync(string uuid, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested(); Reads.Add(uuid);
+            var text = uuid switch
+            {
+                _ when uuid == BleSetupProtocol.Uuid(0xaa02) => AppName,
+                _ when uuid == BleSetupProtocol.Serial => Serial,
+                _ when uuid == BleSetupProtocol.Mac => Mac,
+                _ when uuid == BleSetupProtocol.State => State,
+                _ when uuid == BleSetupProtocol.Uuid(0xaa13) => Upgrade,
+                _ when uuid == SatelliteBleProtocol.Mode => Mode,
+                _ => throw new RouterException("Unexpected read " + uuid),
+            };
+            return Task.FromResult(Encoding.UTF8.GetBytes(text));
+        }
+        public Task WriteAsync(string uuid, byte[] value, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var text = Encoding.UTF8.GetString(value);
+            Writes.Add(new BleSetupWrite(uuid, text));
+            if (FailWrite != 0 && Writes.Count == FailWrite) throw new RouterException("simulated lost acknowledgement");
+            if (uuid == SatelliteBleProtocol.Mode && text == SatelliteBleProtocol.RoleExtender && !AcknowledgeRoleWithoutChangingMode)
+                Mode = SatelliteBleProtocol.RoleExtender;
+            return Task.CompletedTask;
+        }
+    }
+
+    static BleSetupWrite W(int id, string value) => new(BleSetupProtocol.Uuid(id), value);
+
+    public static async Task RunAsync()
+    {
+        // Role handling: only OB (switch) and EXTENDER (already paired role) are eligible.
+        Check(SatelliteBleProtocol.RoleWrites("OB").SequenceEqual(new[] { new BleSetupWrite(SatelliteBleProtocol.Mode, "EXTENDER") }), "OB role write changed.");
+        Check(SatelliteBleProtocol.RoleWrites("extender").Count == 0, "EXTENDER should not be rewritten.");
+        foreach (var banned in new[] { "MAINAP", "ONBOARDING", "", "ROUTER" })
+        {
+            Refuse(() => SatelliteBleProtocol.RoleWrites(banned), $"Role {banned} was accepted for satellite pairing.");
+            var blocked = new FakeWire(); blocked.Mode = banned;
+            await RefuseAsync(() => new SatelliteBleSession(blocked, Target, banned, Ssid, Psk).PairAsync(default), $"Session accepted role {banned}.");
+            Check(blocked.Writes.Count == 0, $"Role {banned} still received a write.");
+        }
+
+        // Exact backhaul fragment order (P14 -> P11 for SSID, then P14 -> P11 for passphrase).
+        var expectedBackhaul = new[]
+        {
+            W(0xab16, ""), W(0xab15, ""), W(0xab14, "C00AE781"), W(0xab13, "ARRISBH-B4013DF9"),
+            W(0xab1a, ""), W(0xab19, ""), W(0xab18, ""), W(0xab17, "3F23B135F4E20E85")
+        };
+        var backhaul = SatelliteBleProtocol.BackhaulWrites(Ssid, Psk);
+        Check(backhaul.Count == expectedBackhaul.Length, "Unexpected backhaul write count.");
+        for (var i = 0; i < expectedBackhaul.Length; i++)
+            Check(backhaul[i] == expectedBackhaul[i], $"Wrong backhaul fragment at {i}.");
+
+        // Maximum-length values use all four 16-byte slots without truncation.
+        var longSsid = new string('A', 16) + new string('B', 16);
+        var longSsidWrites = BleSetupProtocol.Fragments(0xab13, longSsid);
+        Check(string.Concat(longSsidWrites.Reverse().Select(x => x.Value)) == longSsid, "A 32-character SSID was not reassembled from P11..P14.");
+        Check(longSsidWrites[0].Uuid == BleSetupProtocol.Uuid(0xab16) && longSsidWrites[0].Value == "" && longSsidWrites[2].Uuid == BleSetupProtocol.Uuid(0xab14) && longSsidWrites[2].Value == new string('B', 16), "A 32-character SSID should occupy P11 and P12 only, with P13/P14 cleared.");
+        var longPsk = new string('p', 63);
+        var longPskWrites = BleSetupProtocol.Fragments(0xab17, longPsk);
+        Check(longPskWrites.Count == 4 && longPskWrites[0].Value.Length == 15 && longPskWrites[3].Value.Length == 16, "A 63-character passphrase did not use slots 4..1 with the 15-character tail in P14.");
+        Check(string.Concat(longPskWrites.Reverse().Select(x => x.Value)) == longPsk, "A 63-character passphrase was not reassembled.");
+        Refuse(() => BleSetupProtocol.Fragments(0xab13, new string('a', 65)), "An over-long slot value was accepted.");
+        Refuse(() => SatelliteBleProtocol.BackhaulWrites("", Psk), "An empty backhaul SSID was accepted.");
+        Refuse(() => SatelliteBleProtocol.BackhaulWrites(Ssid, "short"), "A short backhaul password was accepted.");
+        Refuse(() => SatelliteBleProtocol.BackhaulWrites(Ssid + new string('x', 9), Psk), "An over-long backhaul SSID was accepted.");
+        Refuse(() => SatelliteBleProtocol.AdminWrites("", "Fictional-Admin-42!"), "An empty admin username was accepted.");
+        Refuse(() => SatelliteBleProtocol.AdminWrites("admin", "short"), "A short admin password was accepted.");
+
+        // Full pair from OB, including optional admin login: exact write order, no SETOBCOMPLETE.
+        var wire = new FakeWire { Mode = "OB" };
+        var session = new SatelliteBleSession(wire, Target, "OB", Ssid, Psk, Admin);
+        await session.PairAsync(default);
+        var expected = new[]
+        {
+            W(0xaa07, "EXTENDER"),
+            W(0xab16, ""), W(0xab15, ""), W(0xab14, "C00AE781"), W(0xab13, "ARRISBH-B4013DF9"),
+            W(0xab1a, ""), W(0xab19, ""), W(0xab18, ""), W(0xab17, "3F23B135F4E20E85"),
+            W(0xab1c, "SET:1"), W(0xab20, ""), W(0xab1f, ""), W(0xab1e, ""), W(0xab1d, "localadmin"),
+            W(0xab1c, "SET:2"), W(0xab20, ""), W(0xab1f, ""), W(0xab1e, "42!"), W(0xab1d, "Fictional-Admin-")
+        };
+        Check(wire.Writes.Count == expected.Length, $"Expected {expected.Length} writes, got {wire.Writes.Count}.");
+        for (var i = 0; i < expected.Length; i++)
+            Check(wire.Writes[i] == expected[i], $"Wrong satellite pairing write at {i}: {wire.Writes[i].Uuid[4..8]}.");
+        Check(wire.Mode == "EXTENDER", "Role did not become EXTENDER.");
+        Check(session.RoleAcknowledged && session.BackhaulAcknowledged && session.AdminAcknowledged && !session.Faulted, "Pairing flags are wrong.");
+        Check(wire.Writes.All(w => w.Uuid != BleSetupProtocol.Complete), "Direct pairing must never send SETOBCOMPLETE.");
+        Check(wire.Reads.Contains(SatelliteBleProtocol.Mode), "The role was not confirmed by read-back.");
+        await RefuseAsync(() => session.PairAsync(default), "A completed pairing session ran again.");
+        Check(wire.Writes.Count == expected.Length, "A repeated call sent extra writes.");
+
+        // Already EXTENDER: no role write, no admin when omitted.
+        var extenderWire = new FakeWire { Mode = "EXTENDER" };
+        var extender = new SatelliteBleSession(extenderWire, Target, "EXTENDER", Ssid, Psk);
+        await extender.PairAsync(default);
+        Check(extenderWire.Writes.Count == 8 && extenderWire.Writes[0] == W(0xab16, ""), "EXTENDER should go straight to the eight backhaul fragments.");
+        Check(extender.RoleAcknowledged && extender.BackhaulAcknowledged && !extender.AdminAcknowledged, "Flags for an already-EXTENDER unit are wrong.");
+
+        // Every lost-acknowledgement boundary stops the attempt and is never retried.
+        for (var failure = 1; failure <= expected.Length; failure++)
+        {
+            var broken = new FakeWire { FailWrite = failure };
+            var stopped = new SatelliteBleSession(broken, Target, "OB", Ssid, Psk, Admin);
+            await RefuseAsync(() => stopped.PairAsync(default), $"Failure at write {failure} was not reported.");
+            Check(stopped.Faulted && broken.Writes.Count == failure, $"Pairing continued or did not send the failing write at boundary {failure}.");
+            await RefuseAsync(() => stopped.WriteRoleAsync(default), "A faulted session accepted another role write.");
+            await RefuseAsync(() => stopped.WriteBackhaulAsync(default), "A faulted session accepted another backhaul write.");
+            await RefuseAsync(() => stopped.WriteAdminAsync(default), "A faulted session accepted another admin write.");
+            Check(broken.Writes.Count == failure, "A failed pairing write was retried.");
+        }
+
+        // Preflight: a missing writable characteristic blocks the whole action before any write.
+        foreach (var missing in new[] { 0xaa07, 0xab16, 0xab13, 0xab1a, 0xab17, 0xab1c, 0xab1d })
+        {
+            var partial = new FakeWire(); partial.Missing.Add(BleSetupProtocol.Uuid(missing));
+            await RefuseAsync(() => new SatelliteBleSession(partial, Target, "OB", Ssid, Psk, Admin).PairAsync(default), $"Missing {missing:x4} was not detected by preflight.");
+            Check(partial.Writes.Count == 0, $"Preflight still wrote with missing {missing:x4}.");
+        }
+        var noAdminWire = new FakeWire(); noAdminWire.Missing.Add(BleSetupProtocol.Uuid(0xab1d));
+        await new SatelliteBleSession(noAdminWire, Target, "OB", Ssid, Psk).PairAsync(default);
+        Check(noAdminWire.Writes.Count == 9, "The optional admin interface should not be required when no admin login is supplied.");
+
+        // Identity, application, upgrade, role-change and read-back guards.
+        foreach (var bad in new[]
+        {
+            new FakeWire { Serial = "OTHERSERIAL12" }, new FakeWire { Mac = "001122334477" },
+            new FakeWire { AppName = "other-device" }, new FakeWire { State = "UPGRADING" },
+            new FakeWire { Upgrade = "InProcess" }, new FakeWire { Mode = "MAINAP" }, new FakeWire { Mode = "" }
+        })
+        {
+            await RefuseAsync(() => new SatelliteBleSession(bad, Target, "OB", Ssid, Psk).PairAsync(default), "Satellite preconditions were ignored.");
+            Check(bad.Writes.Count == 0, "A guarded pairing failure still wrote.");
+        }
+        var changedRole = new FakeWire(); var changedSession = new SatelliteBleSession(changedRole, Target, "OB", Ssid, Psk);
+        changedRole.Mode = "EXTENDER";
+        await RefuseAsync(() => changedSession.PairAsync(default), "A role change after inspection was ignored.");
+        Check(changedRole.Writes.Count == 0, "A changed role still received a write.");
+        var unconfirmed = new FakeWire { AcknowledgeRoleWithoutChangingMode = true };
+        var unconfirmedSession = new SatelliteBleSession(unconfirmed, Target, "OB", Ssid, Psk);
+        await RefuseAsync(() => unconfirmedSession.PairAsync(default), "An unconfirmed EXTENDER role read-back was ignored.");
+        Check(unconfirmedSession.Faulted && unconfirmed.Writes.Count == 1 && unconfirmed.Writes[0] == W(0xaa07, "EXTENDER"), "A failed role read-back should stop before any backhaul write.");
+        var identityChanged = new FakeWire(); var identitySession = new SatelliteBleSession(identityChanged, Target, "OB", Ssid, Psk);
+        await identitySession.WriteRoleAsync(default); identityChanged.Mac = "0011223344aa";
+        await RefuseAsync(() => identitySession.WriteBackhaulAsync(default), "An identity change between stages was ignored.");
+        Check(identityChanged.Writes.Count == 1, "An identity change still sent backhaul writes.");
+
+        // Cancellation before the first write sends nothing.
+        var cancelled = new FakeWire();
+        await RefuseAsync(() => new SatelliteBleSession(cancelled, Target, "OB", Ssid, Psk).PairAsync(new CancellationToken(true)), "Cancellation was ignored.");
+        Check(cancelled.Writes.Count == 0, "A cancelled pairing sent a write.");
+        var cancelledBetween = new FakeWire(); var betweenSession = new SatelliteBleSession(cancelledBetween, Target, "OB", Ssid, Psk);
+        await betweenSession.WriteRoleAsync(default);
+        await RefuseAsync(() => betweenSession.WriteBackhaulAsync(new CancellationToken(true)), "Cancellation between stages was ignored.");
+        Check(cancelledBetween.Writes.Count == 1, "Cancellation after the role stage sent backhaul writes.");
+
+        Console.WriteLine("PASS: direct satellite Bluetooth pairing - role read/write, exact P14..P11 backhaul fragments, optional admin login, preflight/identity/upgrade guards and all 19 failure boundaries; never sends SETOBCOMPLETE.");
+    }
+}

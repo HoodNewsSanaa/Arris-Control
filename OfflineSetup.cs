@@ -61,7 +61,7 @@ internal static class BleSetupProtocol
     public static IReadOnlyList<BleSetupWrite> Fragments(int firstSlot, string value)
     {
         if (value.Length > 64 || value.Any(c => c < 32 || c > 126)) throw new RouterException("Invalid Bluetooth fragment value.");
-        if (firstSlot is not (0xab01 or 0xab05 or 0xab1d)) throw new RouterException("Unsupported Bluetooth fragment slots.");
+        if (firstSlot is not (0xab01 or 0xab05 or 0xab13 or 0xab17 or 0xab1d)) throw new RouterException("Unsupported Bluetooth fragment slots.");
         return Enumerable.Range(0, 4).Reverse().Select(i => new BleSetupWrite(Uuid(firstSlot + i),
             value.Length <= i * 16 ? "" : value.Substring(i * 16, Math.Min(16, value.Length - i * 16)))).ToArray();
     }

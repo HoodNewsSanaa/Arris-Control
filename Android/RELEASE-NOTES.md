@@ -1,3 +1,12 @@
+Android 0.5.4 adds direct satellite pairing over Bluetooth.
+
+- **Direct satellite pairing:** Mesh → Add a mesh node can now provision a new satellite without the satellite's default Wi-Fi password, phone LAN or manual WOBA reachability. It mirrors the official SURFboard Central 4.3.5 Bluetooth flow: inspect the satellite identity/role, switch `OB` → `EXTENDER` over `aa07` and confirm by read-back, write the controller's hidden backhaul SSID and passphrase in 16-character fragments (`ab16`..`ab13`, then `ab1a`..`ab17`, P14 → P11; P11 commits), and optionally set a new satellite local admin login (`SET:1`/`SET:2`, `ab20`..`ab1d`). It never sends `SETOBCOMPLETE` for pairing and never retries a lost acknowledgement.
+- **Automatic controller backhaul read:** the app reads `WIFI_BH_ALL` from the connected controller and uses the stored hidden backhaul credentials automatically when the firmware returns the passphrase (the live W31 CFW does). If a firmware masks it, the user can enter the existing passphrase or publish known credentials with the existing backhaul card first; masked values are never guessed.
+- **Join verification:** after the Bluetooth writes, the app polls the controller's network map and backhaul table and only reports a joined satellite when the selected serial/MAC has a fresh topology entry and matching active backhaul association. Optional discovery and the stock WOBA provisioning path remain available.
+- **Tests and docs:** portable tests cover exact fragment order, empty-slot clearing, role read-back, optional admin writes, identity/upgrade/role/interface guards, cancellation, controller backhaul parsing (unmasked and masked) and all 19 lost-acknowledgement boundaries. Android compiles against the shared code. Live hardware pairing of the physical satellite remains to be confirmed; see `docs/satellite-pairing.md`.
+
+Includes all Android 0.5.3 CFW/stock parity fixes.
+
 Android 0.5.3 fixes remaining CFW/stock parity gaps found after 0.5.2.
 
 - **Stock LCA bridge in CFW mode:** Stock LCA Settings now signs in to the CFW Web GUI's optional stock bridge without leaving CFW mode, with allowlisted category editors (including add/edit/delete for collection rules) and sign-out. Categories owned by an enabled CFW DNS, firewall or QoS service are shown as **Managed by CFW** and blocked, so one effect has one control. The bridge session also unlocks stock EasyMesh/HNC data on Mesh and the read-only update-source check on Firmware & CFE.

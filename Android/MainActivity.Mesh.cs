@@ -14,10 +14,13 @@ public sealed partial class MainActivity
         public CredentialRecord Controller = controller;
         public string? Pin = pin;
         public BleRouterInspection? Inspection;
+        public BleDevice? Device;
         public CloudDevice? Target;
         public string? IdentityError;
         public DateTimeOffset SelectedAt;
         public SatelliteJoinResult? Result;
+        public bool PairingApplied;
+        public string PairingStatus = "";
     }
     SatelliteSetupState? satelliteSetup;
     void ShowMesh(Snapshot snapshot,CredentialRecord? previewRecord=null)
@@ -96,9 +99,9 @@ public sealed partial class MainActivity
         var intro=Card("Controller stays connected locally", controller.Address + " · " + controller.Serial);
         StatusRow(intro, "Controller onboarding", RouterStatus.Onboarding(client.OnboardingStatus, "Normal local login"));
         StatusRow(intro, "Controller onboarding service", RouterStatus.BluetoothService(client.BluetoothServiceStatus, "Normal local login"));
-        intro.AddView(Label("The controller uses Wi-Fi/Ethernet administration throughout. Its Bluetooth service does not need to advertise. The phone uses Bluetooth only to inspect the new satellite. An incomplete controller flag does not block these inspection/discovery controls; pairing on that firmware state remains unverified.",14));
-        var backhaul = Card("Backhaul credentials for the new node",
-            "Re-publishes the controller's hidden mesh backhaul with a network name and password you choose, using the router's own local API. Use the same values when configuring the satellite. This replaces the current backhaul name/key: satellites already joined with the old key stop connecting until they are provisioned again, and the backhaul radio restarts briefly.");
+        intro.AddView(Label("The controller uses Wi-Fi/Ethernet administration throughout. Its Bluetooth service does not need to advertise. The phone uses Bluetooth to inspect and directly pair the new satellite; no satellite Wi-Fi password or WOBA reachability is needed.",14));
+        var backhaul = Card("Backhaul credentials for the controller",
+            "Re-publishes the controller's hidden mesh backhaul with a network name and password you choose, using the router's own local API. Direct Bluetooth pairing below reads these stored credentials automatically when the controller returns the passphrase. Replacing the backhaul name/key stops satellites already joined with the old key until they are provisioned again, and the backhaul radio restarts briefly.");
         var backhaulSsid = Input(backhaul, "Backhaul network name (1–32 characters)");
         var backhaulPass = Input(backhaul, "Backhaul password (8–63 characters)", secret: true);
         Action(backhaul, "Set the controller's backhaul to these credentials", async () =>
@@ -108,7 +111,7 @@ public sealed partial class MainActivity
             BackhaulCredentials.Validate(ssid, pass);
             if (!await Confirm("Replace the controller's backhaul credentials?",
                 "Controller: " + controller.Address + "\nBackhaul name: " + ssid +
-                "\n\nThe hidden mesh backhaul is re-published with this name and password. Any satellite joined with the old key stops connecting until it is provisioned again. The backhaul radio restarts briefly. One write is attempted; the router masks the passphrase, so a satellite joining is what confirms the key.",
+                "\n\nThe hidden mesh backhaul is re-published with this name and password. Any satellite joined with the old key stops connecting until it is provisioned again. The backhaul radio restarts briefly. One write is attempted; some firmware versions mask the passphrase on read-back, so a satellite joining is what confirms the key.",
                 "Set backhaul once")) return;
             var result = await client!.SetBackhaulCredentialsAsync(ssid, pass, lifetime.Token);
             backhaulPass.Text = "";
@@ -123,7 +126,8 @@ public sealed partial class MainActivity
             {
                 await BleConnectAndInspect(device, inspection =>
                 {
-                    setup.Inspection = inspection; setup.Target = null; setup.Result = null; setup.IdentityError = null;
+                    setup.Device = device; setup.Inspection = inspection; setup.Target = null; setup.Result = null; setup.IdentityError = null;
+                    setup.PairingApplied = false; setup.PairingStatus = "";
                     try
                     {
                         if (!inspection.Application.Trim().Equals("maxrouter", StringComparison.OrdinalIgnoreCase))
@@ -132,6 +136,7 @@ public sealed partial class MainActivity
                         BleSetupProtocol.ValidateIdentity(target);
                         if (target.Serial == controller.Serial || target.Mac == controller.Mac)
                             throw new RouterException("That is the connected controller. Select the new satellite instead.");
+                        SatelliteBleProtocol.ValidateRole(inspection.Role);
                         setup.Target = target; setup.SelectedAt = DateTimeOffset.UtcNow;
                     }
                     catch (RouterException ex) { setup.IdentityError = ex.Message; }
@@ -149,7 +154,107 @@ public sealed partial class MainActivity
             foreach (var error in reading.Errors) node.AddView(Label(MaxBle.Short(error.Key) + ": " + error.Value,12,color:Palette.Warning));
             Action(node,"View Bluetooth diagnostic log",()=>{ShowReport("Satellite Bluetooth diagnostics","Serial/MAC values are withheld in this log.",BleLog.Export());return Task.CompletedTask;});
         }
-        var discovery = Card("2 · Controller discovery", "Open the controller's local discovery window. This does not supply backhaul credentials, complete satellite provisioning, or prove a node joined.");
+        var direct = Card("2 · Pair this satellite directly over Bluetooth",
+            "Uses the same role and hidden-backhaul fragment writes as the official SURFboard app. It works while the satellite only answers Bluetooth: no satellite Wi-Fi password, phone LAN or WOBA reachability is needed. Pairing does not send SETOBCOMPLETE; success is verified on the controller.");
+        if (setup.Target is not null && setup.Inspection is { } selected)
+        {
+            var role = SatelliteBleProtocol.NormalizeRole(selected.Role);
+            direct.AddView(Label(role == SatelliteBleProtocol.RoleOb
+                ? "Satellite role: OB. Pairing will write EXTENDER, then the controller's backhaul SSID and password in 16-character fragments (P14 → P11)."
+                : "Satellite role: EXTENDER. Pairing writes only the controller's backhaul SSID and password in 16-character fragments (P14 → P11); the role is not rewritten.", 14));
+            var overridePass = Input(direct, "Controller backhaul password override (only if the controller does not return its stored password)", secret: true);
+            var adminUser = Input(direct, "Optional: satellite local admin username (leave both admin fields blank to skip)");
+            var adminPass = Input(direct, "Optional: satellite local admin password (12–64 printable characters)", secret: true);
+            Action(direct, "Pair this satellite over Bluetooth", async () =>
+            {
+                if (setup.Device is null || setup.Target is null)
+                    throw new RouterException("Inspect and identify the new satellite first. Nothing was written.");
+                var target = setup.Target;
+                var meshPage = Catalog.Pages.First(p => p.Id == "mesh");
+                var backhaul = BackhaulCredentials.Parse(await client.ReadAsync("WIFI_BH_ALL", lifetime.Token));
+                if (backhaul.Name.Length == 0)
+                    throw new RouterException("The controller did not return its hidden backhaul name. Refresh the mesh page and try again. Nothing was written to the satellite.");
+                if (!backhaul.Enabled)
+                    throw new RouterException("The controller reports its hidden backhaul disabled. Enable it first or set backhaul credentials above. Nothing was written to the satellite.");
+                var typedPass = overridePass.Text ?? "";
+                var psk = typedPass.Length > 0 ? typedPass : backhaul.Password;
+                if (psk.Length == 0)
+                    throw new RouterException("The controller did not return its hidden backhaul password (it may be masked by this firmware). Type the existing password in the override field, or set known backhaul credentials under Backhaul credentials for the controller first. Nothing was written to the satellite.");
+                BackhaulCredentials.Validate(backhaul.Name, psk);
+                var user = adminUser.Text?.Trim() ?? "";
+                var pass = adminPass.Text ?? "";
+                RouterCredential? admin = null;
+                if (user.Length > 0 || pass.Length > 0)
+                {
+                    if (user.Length == 0 || pass.Length == 0)
+                        throw new RouterException("Enter both the optional satellite admin username and password, or leave both blank. Nothing was written to the satellite.");
+                    SatelliteBleProtocol.AdminWrites(user, pass);
+                    admin = new RouterCredential(user, pass);
+                }
+                var writes = SatelliteBleProtocol.RoleWrites(role).Count + 8 + (admin is null ? 0 : 10);
+                var roleStep = role == SatelliteBleProtocol.RoleOb ? "1. Set role OB → EXTENDER.\n" : "";
+                var next = role == SatelliteBleProtocol.RoleOb ? "2. " : "1. ";
+                if (!await Confirm("Pair this satellite over Bluetooth?",
+                    "Target satellite: " + target + "\nController backhaul: " + backhaul.Name + " (hidden)\n\n" +
+                    roleStep + next + "Write the backhaul SSID and password in 16-character fragments, P14 → P11; the P11 password write commits and may restart the satellite's Wi-Fi.\n" +
+                    (admin is null ? "" : "Also write the optional satellite local admin username/password via SET:1/SET:2.\n") +
+                    "\n" + writes + " acknowledged write(s) total. The app reconnects, rechecks the satellite identity, application, role and upgrade state before writing, sends each write once and never retries a lost acknowledgement. No SETOBCOMPLETE is sent. Keep both units powered, then wait for the controller to report the satellite on its backhaul.", "Pair satellite once")) return;
+                overridePass.Text = ""; adminPass.Text = "";
+                ble?.Dispose(); ble = new BleManager(this);
+                try
+                {
+                    await ble.ConnectAsync(setup.Device.Device, lifetime.Token);
+                    var session = new SatelliteBleSession(ble, target, role, backhaul.Name, psk, admin);
+                    await session.PairAsync(lifetime.Token);
+                }
+                catch
+                {
+                    setup.PairingApplied = false;
+                    setup.PairingStatus = "Direct pairing did not finish cleanly. No write was retried. Inspect the satellite again and check the controller mesh view before trying anything else.";
+                    throw;
+                }
+                finally { ble?.Dispose(); ble = null; }
+                setup.PairingApplied = true;
+                setup.PairingStatus = "Bluetooth writes acknowledged. Waiting for the controller to report the satellite on its backhaul…";
+                status.Text = setup.PairingStatus;
+                Snapshot latest = snapshot;
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(60);
+                while (DateTimeOffset.UtcNow < deadline)
+                {
+                    try
+                    {
+                        latest = await client.ReadPageAsync(meshPage, lifetime.Token);
+                        setup.Result = SatelliteJoin.Verify(latest, client.Record, target, setup.SelectedAt);
+                        if (setup.Result.Joined) { setup.PairingStatus = "Satellite joined: " + setup.Result.State + "."; break; }
+                        status.Text = "Waiting for the satellite to join… " + setup.Result.State;
+                    }
+                    catch (RouterException ex) { status.Text = "Waiting for the controller read… " + ex.Message; }
+                    await Task.Delay(TimeSpan.FromSeconds(5), lifetime.Token);
+                }
+                if (setup.Result is not { Joined: true })
+                    setup.PairingStatus = "Pairing writes were acknowledged, but the controller has not yet reported the satellite as joined. Check the controller backhaul, optional discovery below, and give the satellite time to reboot; do not resend the writes blindly.";
+                adminUser.Text = ""; adminPass.Text = "";
+                ShowAddNode(latest);
+            }, Tone.Danger);
+            Action(direct, "Read the controller's backhaul state", async () =>
+            {
+                var freshBackhaul = BackhaulCredentials.Parse(await client.ReadAsync("WIFI_BH_ALL", lifetime.Token));
+                await Message("Controller backhaul", freshBackhaul.Name.Length == 0
+                    ? "The controller did not return a hidden backhaul entry. No satellite was contacted."
+                    : "Hidden backhaul: " + freshBackhaul.Name + "\nState: " + (freshBackhaul.Enabled ? "enabled" : "disabled") + "\nStored passphrase: " + (freshBackhaul.PasswordAvailable ? "returned by the controller (withheld here)" : "not returned or masked; type it in the override field or set new backhaul credentials above."));
+                ShowAddNode(snapshot);
+            });
+            if (setup.PairingApplied)
+                direct.AddView(Label("Last direct pairing: " + setup.PairingStatus, 14, color: Palette.Warning));
+            else if (setup.PairingStatus.Length > 0)
+                direct.AddView(Label(setup.PairingStatus, 14, color: Palette.Warning));
+            direct.AddView(Label("The optional discovery below is not required for this direct Bluetooth path.", 12, color: Palette.Muted));
+        }
+        else if (setup.Inspection is not null)
+            direct.AddView(Label("The selected unit cannot be paired yet: " + (setup.IdentityError ?? "identity or role is unavailable") + ". No writes are possible until inspection succeeds.", 14, color: Palette.Warning));
+        else
+            direct.AddView(Label("Inspect and identify the new satellite in step 1 first.", 14));
+        var discovery = Card("3 · Optional controller discovery", "Open the controller's local discovery window if you also use the stock pairing path. Direct Bluetooth pairing above does not need it and does not prove a node joined.");
         var section=Settings.Sections(snapshot).FirstOrDefault(s=>s.Container=="AUTO_WOBA");
         if(section is not null)
         {
@@ -167,7 +272,7 @@ public sealed partial class MainActivity
             });
         }
         else discovery.AddView(Label("The controller did not return discovery controls. Refresh its status to see the read result. No pairing command is guessed.",14));
-        var verification = Card("3 · Verify the selected satellite", "A verified result requires a fresh network-map entry and a matching active backhaul association. Wired backhaul without a reported active association remains unverified.");
+        var verification = Card("4 · Verify the selected satellite", "A verified result requires a fresh network-map entry and a matching active backhaul association. Wired backhaul without a reported active association remains unverified.");
         if(setup.Target is not null)
             Action(verification,"Check selected satellite on the local network",async()=>
             {
@@ -181,12 +286,12 @@ public sealed partial class MainActivity
             verification.AddView(Label(checkedJoin.State,20,true,color:checkedJoin.Joined?Palette.Success:Palette.Warning));
             verification.AddView(Label(checkedJoin.Detail,14));
         }
-        Action(content,"Refresh controller flags and discovery status",async()=>
+        Action(content,"Refresh controller flags, mesh and discovery status",async()=>
         {
             await client.ReconnectAsync(lifetime.Token);
             ShowAddNode(await client.ReadPageAsync(Catalog.Pages.First(p=>p.Id=="mesh"),lifetime.Token));
         });
-        content.AddView(Label("Full offline satellite provisioning remains unverified. No controller Bluetooth connection, role reassignment, cloud configuration or backhaul-password write is performed by this screen.",12,color:Palette.Muted));
+        content.AddView(Label("Direct pairing writes only the satellite's role (when it reports OB), the controller's backhaul credentials and any optional local admin login over Bluetooth. It never sends SETOBCOMPLETE, never uses an ARRIS cloud account and never retries a lost write. Verify the join from the controller as shown above.",12,color:Palette.Muted));
         Action(content,"Back to mesh",backAction!);
     }
     void ShowMeshRenderFixture()

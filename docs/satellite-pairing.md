@@ -1,5 +1,67 @@
 # Pairing a satellite node to the main node (offline)
 
+## Direct Bluetooth pairing (Android 0.5.4)
+
+Android 0.5.4 adds the official app's Bluetooth path for adding a satellite. It needs only
+the phone's Bluetooth link to the satellite and the normal local connection to the controller:
+no satellite Wi-Fi password, no phone LAN/WOBA reachability, no ARRIS account and no manual
+WOBA inspection.
+
+Inspection of SURFboard Central 4.3.5 (`PairRouterSuccessPresenter` / `PairRouterSuccessModel`)
+and the stock W31/W30 `obagent` binary shows the exact sequence:
+
+| GATT characteristic | Meaning |
+| --- | --- |
+| `0000aa07-...` | Device role (`OB`, `EXTENDER`, `MAINAP`). Writing `EXTENDER` calls `arrisUtils_setDeviceMode_EXTENDER()` and is confirmed by reading the role back. |
+| `0000ab13`..`0000ab16` | Backhaul SSID fragments P11..P14 (16 characters each). Written P14 → P11. |
+| `0000ab17`..`0000ab1a` | Backhaul passphrase fragments P11..P14. Written P14 → P11. Writing `ab17` (P11) commits: `obagent` applies `Device.WiFi.SSID.1.SSID` and `Device.WiFi.AccessPoint.1.Security.KeyPassphrase` and waits for the radio restart (`_wlrestart_`). |
+| `0000ab1c` | `SET:1` / `SET:2` selector for the local admin login (and vendor cloud fields). |
+| `0000ab1d`..`0000ab20` | Username/password or other `SET:n` value fragments P11..P14. |
+| `0000aa1a` | `SETOBCOMPLETE`. **Not sent by direct pairing**: it starts obagent's shutdown/restart timer and is not needed to join a backhaul. |
+
+**App flow (Mesh → Add a mesh node):**
+
+1. **Inspect the new satellite over Bluetooth.** Identity must be readable and differ from
+   the controller; the reported role must be `OB` (factory setup) or `EXTENDER` (already
+   configured satellite with its backhaul missing). `MAINAP` units are refused. Upgrades in
+   progress and incomplete/ambiguous Bluetooth interfaces are refused before any write.
+2. **Pair this satellite directly over Bluetooth.** The app reads the controller's
+   `WIFI_BH_ALL` with the normal local login. Some firmware returns the real hidden backhaul
+   passphrase (the tested W31 CFW returns it); if a build masks it (`********`), the app does
+   not guess: type the existing passphrase in the override field, or use **Backhaul
+   credentials for the controller** to publish known values first (same `WIFI_BH` write as
+   the firmware's `setPrimaryBHSSIDs()`; existing satellites using the old key must be
+   reprovisioned).
+3. After one explicit confirmation, the app reconnects, re-reads application/serial/WAN
+   MAC/setup state/upgrade status/role, and sends one stage at a time:
+   - if role is `OB`: write `aa07 = EXTENDER`, read it back, and require `EXTENDER`;
+   - write the backhaul SSID in slots P14 → P11, then the passphrase in slots P14 → P11
+     (empty slots are written too, clearing stale fragments);
+   - optionally set a new satellite local admin login with `SET:1`, four username slots
+     P14 → P11, `SET:2`, four password slots P14 → P11.
+   Every write is acknowledged. A failed or uncertain write locks the attempt; nothing is
+   retried and no further stage runs.
+4. **Verify on the controller.** The app polls the mesh page (`NETWORKMAP_ALL`,
+   `LINKSPEEDBH_ALL`, `AUTO_WOBA_SAT_STATUS_ALL`) and requires a fresh topology entry for
+   the selected serial/MAC plus an active backhaul association (`SatelliteJoin.Verify`).
+   A discovery-table entry alone is not accepted as joined.
+
+The optional **Backhaul credentials for the controller** card and **Controller discovery**
+section remain available for recovery or the stock WOBA path, but neither is required for
+direct Bluetooth pairing. A masked passphrase or a missing controller backhaul is reported
+before any Bluetooth write.
+
+**Verification status:** the exact fragment order, empty-slot clearing, role read-back,
+optional admin writes, identity/upgrade/role guards, cancellation, controller backhaul parsing
+and every one of the 19 possible lost-acknowledgement boundaries are covered by portable
+tests; the Android project compiles against the shared code. Physical satellite pairing has
+not yet been observed on live hardware in this change; the W31 satellite available during
+development was already in EXTENDER mode with its Bluetooth setup service no longer
+advertising. The controller-side join criterion is the same `SatelliteJoin.Verify` used by
+the existing "Check selected satellite" action.
+
+---
+
 Android 0.4.8 adds the firmware's own satellite provisioning write, so a W30/W31 satellite
 can be joined to a controller without the ARRIS cloud.
 

@@ -5,6 +5,13 @@ without an ARRIS account, SURFboard reference, or ARRIS-server requests. **It is
 not yet proven on physical hardware.** It does not reset a unit, register it to
 a cloud account, configure a satellite, or replace router firmware.
 
+For adding a satellite to an already-running controller, Android 0.5.4 uses a
+separate direct Bluetooth flow (see [satellite-pairing.md](satellite-pairing.md)):
+role `aa07`, hidden-backhaul fragments `ab13`..`ab1a` and optional local admin
+fragments through `ab1c`/`ab1d`..`ab20`. It never sends `SETOBCOMPLETE` just to
+pair, reads the controller's `WIFI_BH_ALL` credentials, and verifies the join
+from the controller's network map and backhaul table.
+
 ## What was verified statically
 
 The earlier experimental screen guessed that Bluetooth values were AES-CBC

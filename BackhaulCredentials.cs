@@ -11,8 +11,9 @@ namespace ArrisControl;
 /// server, no cloud account, no root shell and no Bluetooth.
 ///
 /// Only the two credential fields are ever sent, so the radio settings the firmware derived
-/// (index, channel, width, hidden SSID) are left alone. The router masks the passphrase on
-/// read-back, so the name is verified and the password is not — a client joining is the proof.
+/// (index, channel, width, hidden SSID) are left alone. Some firmware builds return the real
+/// passphrase on read-back (the tested W31 CFW does); others mask it, in which case the name is
+/// verified and a client joining is the proof of the key.
 /// </summary>
 internal static class BackhaulCredentials
 {
@@ -74,4 +75,37 @@ internal static class BackhaulCredentials
         if (node is JsonArray array) node = array.OfType<JsonObject>().FirstOrDefault();
         return Catalog.Text(node?[NameField]);
     }
+
+    /// <summary>
+    /// Reads the controller's hidden backhaul state out of a WIFI_BH_ALL response. Some firmware
+    /// builds return the real passphrase here; others mask it (for example "********"). The
+    /// password is reported as available only when it passes the same bounds used for writes,
+    /// so a masked or empty value is never mistaken for a usable key.
+    /// </summary>
+    public static BackhaulRead Parse(JsonObject response)
+    {
+        JsonNode? node = response[Container];
+        if (node is JsonArray array) node = array.OfType<JsonObject>().FirstOrDefault();
+        if (node is not JsonObject backhaul) return new("", "", false, false);
+        var name = Catalog.Text(backhaul[NameField]);
+        var enabledText = Catalog.Text(backhaul["ENABLE"]);
+        var enabled = !(enabledText.Equals("0", StringComparison.OrdinalIgnoreCase)
+            || enabledText.Equals("false", StringComparison.OrdinalIgnoreCase)
+            || enabledText.Equals("down", StringComparison.OrdinalIgnoreCase));
+        var password = Catalog.Text(backhaul[PasswordField]);
+        var available = password.Length > 0 && !password.All(c => c == '*') && IsPassword(password);
+        return new(name, available ? password : "", enabled, available);
+    }
+
+    static bool IsPassword(string password)
+    {
+        try { ValidatePassword(password); return true; }
+        catch (RouterException) { return false; }
+    }
+}
+
+/// <summary>Controller backhaul state read from WIFI_BH_ALL. The password is withheld from ToString.</summary>
+internal sealed record BackhaulRead(string Name, string Password, bool Enabled, bool PasswordAvailable)
+{
+    public override string ToString() => $"Backhaul {(Enabled ? "enabled" : "disabled")}: {Name} (password {(PasswordAvailable ? "readable" : "not readable")})";
 }

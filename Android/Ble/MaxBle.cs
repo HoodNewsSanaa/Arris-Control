@@ -230,7 +230,7 @@ internal sealed class BleManager : Java.Lang.Object, IBleSetupWire
     /// <summary>Writes an allowlisted fragment and waits for acknowledgement.</summary>
     public async Task WriteAsync(string uuid, byte[] value, CancellationToken token)
     {
-        if (!BleSetupProtocol.WriteUuids.Contains(uuid) && uuid != BlePrimaryInitialization.Mode)
+        if (!BleSetupProtocol.WriteUuids.Contains(uuid) && uuid != BlePrimaryInitialization.Mode && !SatelliteBleProtocol.AllowWrite(uuid))
             throw new RouterException("This Bluetooth write is outside the offline setup protocol.");
         if (gatt is null || bridge is null) throw new RouterException("Not connected over Bluetooth.");
         if (operationFailed) throw new RouterException("Reconnect Bluetooth after the previous incomplete operation.");

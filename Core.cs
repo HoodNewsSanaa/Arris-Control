@@ -482,9 +482,10 @@ internal sealed partial class RouterClient : IDisposable
     }
     /// <summary>
     /// Sets the controller's mesh backhaul name/passphrase to the owner's own Wi-Fi credentials
-    /// (the firmware's setPrimaryBHSSIDs operation) and verifies the name by reading it back.
-    /// The firmware masks the passphrase, so the key is confirmed by a satellite joining, not by
-    /// this read. Exactly one write; a lost reply is never retried.
+    /// (the firmware's setPrimaryBHSSIDs operation) and verifies the result by reading it back.
+    /// Some firmware returns the real passphrase (the tested W31 CFW does); other builds mask it,
+    /// in which case a satellite joining is what confirms the key. Exactly one write; a lost reply
+    /// is never retried.
     /// </summary>
     public async Task<string> SetBackhaulCredentialsAsync(string ssid,string password,CancellationToken token=default)
     {
@@ -494,13 +495,17 @@ internal sealed partial class RouterClient : IDisposable
         try{await wire.SendAsync("/setData",body,token);}
         catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException)
         {throw new RouterException("The backhaul change was sent, but its result is unknown. Reconnect and check the mesh before another attempt; it was not retried.");}
-        string actual;
-        try{actual=BackhaulCredentials.ReadName(await ReadAsync("WIFI_BH_ALL",token));}
+        BackhaulRead actual;
+        try{actual=BackhaulCredentials.Parse(await ReadAsync("WIFI_BH_ALL",token));}
         catch(Exception ex) when(ex is RouterException or HttpRequestException or TaskCanceledException)
-        {return "The backhaul credentials were sent, but the read-back failed. The passphrase is masked, so confirm a satellite can join before another attempt.";}
-        return actual==ssid
-            ? "Backhaul name and password saved; the name was verified by reading it back. The passphrase is masked, so a satellite joining is what confirms the key."
-            : "The router accepted the change, but the backhaul name did not read back as requested. Refresh before another attempt.";
+        {return "The backhaul credentials were sent, but the read-back failed. Some firmware masks the passphrase, so confirm a satellite can join before another attempt.";}
+        if(actual.Name!=ssid)
+            return "The router accepted the change, but the backhaul name did not read back as requested. Refresh before another attempt.";
+        if(!actual.PasswordAvailable)
+            return "Backhaul name and password saved; the name was verified by reading it back. The passphrase is masked, so a satellite joining is what confirms the key.";
+        return actual.Password==password
+            ? "Backhaul name and password saved; both were verified by reading them back."
+            : "The router accepted the change and the backhaul name reads back, but the stored passphrase reads back differently. Refresh before another attempt.";
     }
     /// <summary>One reviewed, single-shot action request (mesh pairing window, automatic onboarding, topology updates).</summary>
     public async Task<string> SendActionAsync(string container,JsonObject fields,CancellationToken token=default)

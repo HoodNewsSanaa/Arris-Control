@@ -825,6 +825,8 @@ public sealed partial class MainActivity : Activity
                 ble?.Dispose(); ble = new BleManager(this); await BleConnectAndInspect(device);
             });
         }
+        if (SatelliteBleProtocol.NormalizeRole(mode) is SatelliteBleProtocol.RoleOb or SatelliteBleProtocol.RoleExtender)
+            next.AddView(Label("To add this unit as a mesh satellite, connect to your controller, open Mesh → Add a mesh node, inspect this satellite, then choose Pair this satellite directly over Bluetooth. No WOBA or satellite Wi-Fi join is needed.", 13, color: Palette.Muted));
         Action(next, "Reconnect and refresh identity / state", async () =>
         {
             ble?.Dispose(); ble = new BleManager(this); await BleConnectAndInspect(device);

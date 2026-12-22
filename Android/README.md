@@ -143,12 +143,23 @@ Backhaul association records are joined to a unique satellite MAC/backhaul MAC.
 Only the mapped standard DOWNLINKRATE/UPLINKRATE values are converted from kbit/s;
 proprietary TXRATE/RXRATE units are not guessed. Link rate is not throughput.
 
-**Add a mesh node** opens Bluetooth inspection, the main router's locally reported
-discovery controls, and a topology refresh. Discovery uses a reviewed, single
-AUTO_WOBA write with stale/identity checks and read-back, with a 1–3600 second
-timeout. **It does not yet implement or promise complete offline satellite pairing.**
-Setting EXTENDER or enabling discovery alone is not reported as a successful join.
-No physical unit has been configured or paired as part of this build's tests.
+**Add a mesh node** opens Bluetooth inspection, **direct Bluetooth pairing**, the
+main router's locally reported discovery controls, and a topology refresh. Direct
+pairing mirrors SURFboard Central 4.3.5: it reads the satellite's role, writes
+`EXTENDER` only when the unit reports `OB` (confirming the role by read-back), writes
+the controller's hidden backhaul SSID and password to `ab13`..`ab1a` in 16-character
+fragments P14 → P11, and can optionally set the satellite's local admin login through
+`SET:1`/`SET:2` and `ab1d`..`ab20`. It reads the controller's `WIFI_BH_ALL`
+automatically when that firmware returns the passphrase; if masked, enter the
+existing passphrase or set known backhaul credentials first. **It never sends
+`SETOBCOMPLETE`**, never uses an ARRIS account and never retries a lost write.
+Setting EXTENDER or enabling discovery alone is not reported as a successful join:
+the app polls the controller's network map and backhaul table and requires a fresh
+topology entry with a matching active backhaul association. The optional discovery
+controls use a reviewed, single AUTO_WOBA write with stale/identity checks and
+read-back, with a 1-3600 second timeout. Physical satellite pairing still needs a
+live spare-unit check; portable tests cover the exact fragment order, role guards
+and failure boundaries.
 
 ### Record a stalled onboarding state
 
@@ -219,7 +230,7 @@ Some firmware will return Unsupported/InvalidOption for particular groups.
 
 The app shares the Windows protocol and settings engine: status, mesh/client fields, bridge/bypass ON/OFF, Wi-Fi names/passwords, guest settings, DNS, DHCP, UPnP, reservations/forwarding, priority/QoS, parental-control enable and LED state. Only fields returned by the unit's firmware have editors. All returned nonsecret fields appear below the forms. Settings require a preview confirmation, fresh identity/current-value checks, and a single write with read-back. A lost save reply is reported as unknown and never retried.
 
-Complete factory onboarding and offline satellite pairing remain unverified. Account recovery, MFA challenges, firmware updates and full vendor-app parity are not implemented. A visible SSID that refuses association/IP assignment must be diagnosed separately; the app cannot contact a unit until the phone has a working local network connection.
+Complete factory onboarding and live direct-Bluetooth satellite pairing remain unverified on physical hardware (the shared protocol and guards are tested offline). Account recovery, MFA challenges, firmware updates and full vendor-app parity are not implemented. A visible SSID that refuses association/IP assignment must be diagnosed separately; the app cannot contact a unit until the phone has a working local network connection.
 
 ## Build and verification
 
