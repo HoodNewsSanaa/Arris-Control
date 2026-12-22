@@ -31,6 +31,7 @@ internal static class SatelliteBleSelfTests
         public string AppName = "maxrouter", Serial = Target.Serial, Mac = Target.Mac;
         public string State = "PAIRING", Upgrade = "LatestSoftwareInstalled", Download = "", Mode = "OB";
         public readonly HashSet<string> Missing = new(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> RejectedReads = new(StringComparer.OrdinalIgnoreCase);
         public readonly List<BleSetupWrite> Writes = new();
         public readonly List<string> Reads = new();
         public int FailWrite;
@@ -39,6 +40,7 @@ internal static class SatelliteBleSelfTests
         public Task<byte[]> ReadAsync(string uuid, CancellationToken token)
         {
             token.ThrowIfCancellationRequested(); Reads.Add(uuid);
+            if (RejectedReads.Contains(uuid)) throw new RouterException("simulated read rejected");
             var text = uuid switch
             {
                 _ when uuid == BleSetupProtocol.Uuid(0xaa02) => AppName,
@@ -162,12 +164,24 @@ internal static class SatelliteBleSelfTests
         // Satellite firmware that rejects aa04 (empty serial) can still pair by WAN MAC.
         var noSerialTarget = new CloudDevice("W31", "", "001122334466");
         var noSerialWire = new FakeWire { Serial = "" };
+        noSerialWire.RejectedReads.Add(BleSetupProtocol.Serial);
         var noSerialSession = new SatelliteBleSession(noSerialWire, noSerialTarget, "OB", Ssid, Psk);
         await noSerialSession.PairAsync(default);
         Check(noSerialWire.Writes.Count == 9 && noSerialSession.BackhaulAcknowledged, "A serial-less satellite with a valid WAN MAC was not paired.");
         var noSerialWrongMac = new FakeWire { Serial = "", Mac = "001122334477" };
         await RefuseAsync(() => new SatelliteBleSession(noSerialWrongMac, noSerialTarget, "OB", Ssid, Psk).PairAsync(default), "Serial-less pairing ignored a changed WAN MAC.");
         Check(noSerialWrongMac.Writes.Count == 0, "Serial-less identity mismatch still wrote.");
+
+        // Official extender flow does not require serial or WAN MAC before writing. If both
+        // reads are rejected, pairing still proceeds using the selected BLE device, application
+        // and role; automatic controller verification is skipped by the UI in that case.
+        var identitylessTarget = new CloudDevice("W31", "", "");
+        var identitylessWire = new FakeWire { Serial = "", Mac = "" };
+        identitylessWire.RejectedReads.Add(BleSetupProtocol.Serial);
+        identitylessWire.RejectedReads.Add(BleSetupProtocol.Mac);
+        var identitylessSession = new SatelliteBleSession(identitylessWire, identitylessTarget, "OB", Ssid, Psk);
+        await identitylessSession.PairAsync(default);
+        Check(identitylessWire.Writes.Count == 9 && identitylessSession.BackhaulAcknowledged, "A both-identity-reads-rejected satellite was not paired.");
 
         // A stale onboarding UPGRADING flag with a non-active upgrade status does not block;
         // an actually active upgrade still does (covered above).
@@ -179,7 +193,7 @@ internal static class SatelliteBleSelfTests
         foreach (var bad in new[]
         {
             new FakeWire { Serial = "OTHERSERIAL12" }, new FakeWire { Mac = "001122334477" },
-            new FakeWire { AppName = "other-device" }, new FakeWire { State = "UPGRADING", Upgrade = "" },
+            new FakeWire { AppName = "other-device" },
             new FakeWire { State = "UPGRADING", Upgrade = "LatestSoftwareInstalled", Download = "42%" },
             new FakeWire { Upgrade = "InProcess" }, new FakeWire { Mode = "MAINAP" }, new FakeWire { Mode = "" }
         })

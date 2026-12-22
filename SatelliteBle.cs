@@ -68,12 +68,19 @@ internal static class SatelliteBleProtocol
     /// the official extender flow does not require the serial before writing, so a missing
     /// serial is allowed when the WAN MAC is valid (MAC becomes the identity).
     /// </summary>
+    public static void ValidateOptionalIdentity(string serial, string mac)
+    {
+        if (serial.Length > 0 && !Regex.IsMatch(serial, "^[A-Z0-9]{12,24}$"))
+            throw new RouterException($"The router serial is invalid ({serial.Length} characters received). Reconnect and refresh identity. Nothing was written.");
+        if (mac.Length > 0 && !Regex.IsMatch(mac, "^[A-F0-9]{12}$"))
+            throw new RouterException($"The WAN MAC is invalid ({mac.Length} characters received). Reconnect and refresh identity. Nothing was written.");
+    }
+
     public static void ValidateIdentity(string serial, string mac)
     {
         if (!Regex.IsMatch(mac, "^[A-F0-9]{12}$"))
             throw new RouterException($"The WAN MAC is missing or invalid ({mac.Length} characters received). Direct pairing requires a readable WAN MAC; reconnect and refresh identity. Nothing was written.");
-        if (serial.Length > 0 && !Regex.IsMatch(serial, "^[A-Z0-9]{12,24}$"))
-            throw new RouterException($"The router serial is invalid ({serial.Length} characters received). Reconnect and refresh identity. Nothing was written.");
+        ValidateOptionalIdentity(serial, mac);
     }
 
     /// <summary>
@@ -85,8 +92,6 @@ internal static class SatelliteBleProtocol
     {
         var u = upgrade.Trim().ToUpperInvariant();
         if (u is "INPROCESS" or "IN_PROGRESS" or "IN PROGRESS" or "DOWNLOADING") return true;
-        if (!BleSetupProtocol.IsUpgrading(state)) return false;
-        if (u.Length == 0) return true;
         var digits = new string(download.Where(char.IsDigit).ToArray());
         return int.TryParse(digits, out var percent) && percent > 0 && percent < 100;
     }
@@ -146,6 +151,15 @@ internal sealed class SatelliteBleSession(
     static string Canonical(string uuid, string value) => uuid == BleSetupProtocol.Mac
         ? BleSetupProtocol.NormalizeMac(value) : value.Trim();
 
+    // Firmware may reject aa04/aa05 reads during onboarding/upgrading even though the
+    // official extender write flow does not need them. Treat a rejected optional identity
+    // read as empty; a target that was identified by MAC/serial still requires exact match.
+    async Task<string> TryReadIdentityAsync(string uuid, CancellationToken token)
+    {
+        try { return Text(await wire.ReadAsync(uuid, token)); }
+        catch (RouterException) { return ""; }
+    }
+
     void Enter(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -158,14 +172,14 @@ internal sealed class SatelliteBleSession(
     {
         if (!Text(await wire.ReadAsync(BleSetupProtocol.Uuid(0xaa02), token)).Equals("maxrouter", StringComparison.OrdinalIgnoreCase))
             throw new RouterException("The connected unit did not identify itself as maxrouter. Nothing was written.");
-        var serial = Text(await wire.ReadAsync(BleSetupProtocol.Serial, token)).ToUpperInvariant();
-        var mac = BleSetupProtocol.DecodeMac(await wire.ReadAsync(BleSetupProtocol.Mac, token));
-        SatelliteBleProtocol.ValidateIdentity(serial, mac);
-        if (mac != target.Mac || (target.Serial.Length > 0 && serial != target.Serial))
+        var serial = (await TryReadIdentityAsync(BleSetupProtocol.Serial, token)).ToUpperInvariant();
+        var mac = BleSetupProtocol.DecodeMac(Encoding.UTF8.GetBytes(await TryReadIdentityAsync(BleSetupProtocol.Mac, token)));
+        SatelliteBleProtocol.ValidateOptionalIdentity(serial, mac);
+        if ((target.Mac.Length > 0 && mac != target.Mac) || (target.Serial.Length > 0 && serial != target.Serial))
             throw new RouterException("The connected satellite identity changed. Nothing was written in this step. Inspect the unit again.");
-        var state = Text(await wire.ReadAsync(BleSetupProtocol.State, token));
-        var upgrade = Text(await wire.ReadAsync(BleSetupProtocol.Uuid(0xaa13), token));
-        var download = Text(await wire.ReadAsync(BleSetupProtocol.Uuid(0xaa12), token));
+        var state = await TryReadIdentityAsync(BleSetupProtocol.State, token);
+        var upgrade = await TryReadIdentityAsync(BleSetupProtocol.Uuid(0xaa13), token);
+        var download = await TryReadIdentityAsync(BleSetupProtocol.Uuid(0xaa12), token);
         SatelliteBleProtocol.ValidateUpgradeState(state, upgrade, download);
         var mode = Text(await wire.ReadAsync(SatelliteBleProtocol.Mode, token));
         SatelliteBleProtocol.ValidateRole(mode);

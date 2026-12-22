@@ -134,7 +134,7 @@ public sealed partial class MainActivity
                             throw new RouterException("The selected unit did not identify itself as maxrouter.");
                         var serial = inspection.Serial.Trim().ToUpperInvariant();
                         var mac = BleSetupProtocol.NormalizeMac(inspection.Mac);
-                        SatelliteBleProtocol.ValidateIdentity(serial, mac);
+                        SatelliteBleProtocol.ValidateOptionalIdentity(serial, mac);
                         var target = new CloudDevice(inspection.Model, serial, mac);
                         if ((serial.Length > 0 && serial == controller.Serial) || mac == controller.Mac)
                             throw new RouterException("That is the connected controller. Select the new satellite instead.");
@@ -151,13 +151,15 @@ public sealed partial class MainActivity
         {
             var targetCaption = setup.Target is null ? "Identity unavailable"
                 : setup.Target.Serial.Length > 0 ? setup.Target.ToString()
-                : setup.Target.Model + " � serial unavailable � " + setup.Target.Mac;
+                : setup.Target.Model + " � " + (setup.Target.Mac.Length > 0 ? "serial unavailable � " + setup.Target.Mac : "Bluetooth identity unavailable");
             var node = Card("Selected satellite", targetCaption);
             StatusRow(node, "New unit role", RouterStatus.Role(reading.Role, "Bluetooth inspection"));
             StatusRow(node, "New unit setup state", RouterStatus.BluetoothSetup(reading.Setup, "Bluetooth inspection"));
             if (setup.IdentityError is not null) node.AddView(Label(setup.IdentityError + " Automatic join verification needs readable serial and WAN MAC; they are not guessed from the advertisement.",14,color:Palette.Warning));
             if (setup.Target is { Serial.Length: 0, Mac.Length: > 0 } serialless)
                 node.AddView(Label("The serial read was empty or rejected. Direct pairing will identify this satellite by WAN MAC " + serialless.Mac + " and verify the join by MAC. If its upgrade status reports InProcess, wait before pairing.", 14, color: Palette.Warning));
+            else if (setup.Target is { Serial.Length: 0, Mac.Length: 0 })
+                node.AddView(Label("Both serial and WAN MAC reads were empty or rejected. The official extender flow also does not require them before writing, so direct pairing will rely on this Bluetooth selection, the maxrouter application and its OB/EXTENDER role. Automatic controller join verification needs a serial or WAN MAC, so you will need to check the Mesh page for the new satellite after pairing.", 14, color: Palette.Warning));
             foreach (var error in reading.Errors) node.AddView(Label(MaxBle.Short(error.Key) + ": " + error.Value,12,color:Palette.Warning));
             Action(node,"View Bluetooth diagnostic log",()=>{ShowReport("Satellite Bluetooth diagnostics","Serial/MAC values are withheld in this log.",BleLog.Export());return Task.CompletedTask;});
         }
@@ -177,6 +179,9 @@ public sealed partial class MainActivity
                 if (setup.Device is null || setup.Target is null)
                     throw new RouterException("Inspect and identify the new satellite first. Nothing was written.");
                 var target = setup.Target;
+                var identityless = target.Serial.Length == 0 && target.Mac.Length == 0;
+                var targetLabel = target.Serial.Length > 0 ? target.ToString()
+                    : target.Model + " � " + (target.Mac.Length > 0 ? "serial unavailable � " + target.Mac : "Bluetooth identity unavailable");
                 var meshPage = Catalog.Pages.First(p => p.Id == "mesh");
                 var backhaul = BackhaulCredentials.Parse(await client.ReadAsync("WIFI_BH_ALL", lifetime.Token));
                 if (backhaul.Name.Length == 0)
@@ -202,10 +207,11 @@ public sealed partial class MainActivity
                 var roleStep = role == SatelliteBleProtocol.RoleOb ? "1. Set role OB → EXTENDER.\n" : "";
                 var next = role == SatelliteBleProtocol.RoleOb ? "2. " : "1. ";
                 if (!await Confirm("Pair this satellite over Bluetooth?",
-                    "Target satellite: " + target + "\nController backhaul: " + backhaul.Name + " (hidden)\n\n" +
+                    "Target satellite: " + targetLabel + "\nController backhaul: " + backhaul.Name + " (hidden)\n\n" +
                     roleStep + next + "Write the backhaul SSID and password in 16-character fragments, P14 → P11; the P11 password write commits and may restart the satellite's Wi-Fi.\n" +
                     (admin is null ? "" : "Also write the optional satellite local admin username/password via SET:1/SET:2.\n") +
-                    "\n" + writes + " acknowledged write(s) total. The app reconnects, rechecks the satellite identity, application, role and upgrade state before writing, sends each write once and never retries a lost acknowledgement. No SETOBCOMPLETE is sent. Keep both units powered, then wait for the controller to report the satellite on its backhaul.", "Pair satellite once")) return;
+                    (identityless ? "Serial and WAN MAC are unavailable, so identity is this Bluetooth selection, maxrouter application and role; automatic join verification will be unavailable; check the Mesh page afterwards.\n" : "") +
+                    "\n" + writes + " acknowledged write(s) total. The app reconnects, rechecks the satellite application, role, optional identity and active-upgrade status before writing, sends each write once and never retries a lost acknowledgement. No SETOBCOMPLETE is sent. Keep both units powered, then wait for the controller to report the satellite on its backhaul.", "Pair satellite once")) return;
                 overridePass.Text = ""; adminPass.Text = "";
                 ble?.Dispose(); ble = new BleManager(this);
                 try
@@ -222,6 +228,16 @@ public sealed partial class MainActivity
                 }
                 finally { ble?.Dispose(); ble = null; }
                 setup.PairingApplied = true;
+                if (identityless)
+                {
+                    adminUser.Text = ""; adminPass.Text = "";
+                    setup.PairingStatus = "Bluetooth writes acknowledged. Serial and WAN MAC were unavailable, so automatic join verification is unavailable; open Mesh and check for a new satellite node with an active backhaul.";
+                    status.Text = setup.PairingStatus;
+                    Snapshot refreshed = snapshot;
+                    try { refreshed = await client.ReadPageAsync(meshPage, lifetime.Token); } catch (RouterException ex) { status.Text = setup.PairingStatus + " Mesh refresh: " + ex.Message; }
+                    ShowAddNode(refreshed);
+                    return;
+                }
                 setup.PairingStatus = "Bluetooth writes acknowledged. Waiting for the controller to report the satellite on its backhaul…";
                 status.Text = setup.PairingStatus;
                 Snapshot latest = snapshot;
@@ -280,7 +296,9 @@ public sealed partial class MainActivity
         }
         else discovery.AddView(Label("The controller did not return discovery controls. Refresh its status to see the read result. No pairing command is guessed.",14));
         var verification = Card("4 · Verify the selected satellite", "A verified result requires a fresh network-map entry and a matching active backhaul association. Wired backhaul without a reported active association remains unverified.");
-        if(setup.Target is not null)
+        if(setup.Target is not null && setup.Target.Serial.Length == 0 && setup.Target.Mac.Length == 0)
+            verification.AddView(Label("Serial and WAN MAC were unavailable over Bluetooth, so automatic join verification cannot correlate this node. After pairing, open Mesh and look for a new satellite node with an active backhaul.",14,color:Palette.Warning));
+        else if(setup.Target is not null)
             Action(verification,"Check selected satellite on the local network",async()=>
             {
                 var fresh=await client.ReadPageAsync(Catalog.Pages.First(p=>p.Id=="mesh"),lifetime.Token);

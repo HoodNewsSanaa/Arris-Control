@@ -1,3 +1,12 @@
+Android 0.5.7 makes direct satellite pairing follow the official extender flow when the satellite rejects both identity reads.
+
+- **Identity reads optional:** the official SURFBoard Central `PairRouterSuccess*` flow reads role, firmware versions and backhaul, but does not require the serial (`aa04`) or WAN MAC (`aa05`) reads before writing. Direct pairing now validates whichever of serial/WAN MAC is readable, ignores rejected/empty reads, and otherwise binds the attempt to the selected BLE device, `maxrouter` application and `OB`/`EXTENDER` role. A readable identity is still rechecked before every stage.
+- **Join verification:** when serial is missing but WAN MAC is readable, controller verification uses WAN MAC. When both are unavailable, the app reports that automatic correlation is unavailable and tells the user to check Mesh for a new satellite node with active backhaul.
+- **Upgrade guard:** only active upgrade evidence blocks pairing (`aa13` `InProcess`/`Downloading` or `aa12` partial progress 1–99%). A bare stale `UPGRADING` state no longer blocks; rejected upgrade/status reads are treated as no evidence, matching the official flow.
+- **Tests:** portable tests cover rejected serial, rejected WAN MAC, rejected both identity reads, rejected status/upgrade reads, stale versus active upgrades, exact fragment order and all failure boundaries.
+
+Includes Android 0.5.6 serial-optional MAC pairing, 0.5.5 hostname display and 0.5.4 direct satellite pairing.
+
 Android 0.5.6 makes direct satellite pairing work when the satellite rejects the serial read.
 
 - **Serial-optional direct pairing:** direct Bluetooth pairing now requires a readable WAN MAC (`aa05`) and uses the serial (`aa04`) when available. If a satellite firmware build rejects or returns an empty `aa04` during onboarding/upgrading, the app identifies the satellite by WAN MAC, rechecks that MAC before every stage and verifies the controller join by MAC as well. A wrong or missing WAN MAC still blocks all writes.

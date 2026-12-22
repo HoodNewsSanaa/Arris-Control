@@ -111,27 +111,27 @@ certificate pin; only the CFW port 8080 path uses cleartext HTTP.
 
 ### Satellite Bluetooth diagnostics: UPGRADING and missing identity
 
-Direct satellite pairing requires a readable WAN MAC (`aa05`, 12 hex digits). The
-serial (`aa04`, 12-24 letters/digits) is used when readable, but some firmware builds
-reject or leave `aa04` empty during onboarding/upgrading; the app then identifies the
-satellite by WAN MAC and verifies the join by MAC. It refuses writes while upgrade
-status (`aa13`) reports `InProcess`/`Downloading` or while `UPGRADING` is paired with
-partial download progress (`aa12`, 1-99%). A bare `UPGRADING` state with a non-active
-upgrade status (for example `LatestSoftwareInstalled`) and no partial progress is
-treated as a stale flag and does not block direct pairing. If the WAN MAC is missing
-or invalid, or the serial is non-empty but malformed, the app blocks without writing;
-it does not guess identity from the advertisement. Check the Selected satellite card
-and **View Bluetooth diagnostic log**:
+The official extender Bluetooth flow (SURFBoard Central `PairRouterSuccess*`) does not
+read or require the serial (`aa04`) or WAN MAC (`aa05`) before writing the role and
+backhaul. Arris Control likewise treats both as optional: it validates either value
+when non-empty, ignores rejected/empty reads, rechecks any known value before each
+stage, and otherwise binds the attempt to the selected BLE device, the `maxrouter`
+application and the satellite's `OB`/`EXTENDER` role. If the serial is missing but the
+WAN MAC is readable, controller join verification uses the WAN MAC. If both are
+unavailable, automatic controller correlation is skipped and the app tells you to check
+the Mesh page for the new node. It still refuses writes when upgrade status (`aa13`)
+reports `InProcess`/`Downloading` or when download progress (`aa12`) reports partial
+progress (1-99%); a bare `UPGRADING` setup state with no active upgrade evidence is
+treated as stale. A non-empty malformed serial/WAN MAC or an active upgrade blocks
+without writing. Check the Selected satellite card and **View Bluetooth diagnostic log**:
 
-- If `UPGRADING` is paired with moving download progress (`aa12`) or `InProcess`
-  upgrade status (`aa13`), leave the satellite powered until the update finishes,
-  then reconnect and inspect again.
-- If a `aa04` serial read is rejected/empty but `aa05` WAN MAC is valid, direct pairing
-  may proceed by WAN MAC. If both identity reads fail, reconnect and refresh; if the
-  state persists, factory-reset the satellite to a clean `OB` onboarding state and
-  inspect again. Do not send `SETOBCOMPLETE` to bypass the check.
-- Pairing writes remain locked until inspection shows a valid WAN MAC, `OB`/`EXTENDER`
-  role and no active upgrade evidence.
+- If `aa13` reports `InProcess`/`Downloading` or `aa12` shows partial progress, leave
+  the satellite powered until the update finishes, then reconnect and inspect again.
+- If `aa04`/`aa05` reads are rejected or empty, direct pairing may still proceed by
+  BLE selection/application/role, with manual Mesh verification when both are absent.
+  If the application or role is unreadable, or the unit is not in `OB`/`EXTENDER`
+  mode, pairing remains blocked.
+- Pairing writes never depend on `SETOBCOMPLETE`; do not use that command to bypass checks.
 
 ### WOBA local admin setup
 
