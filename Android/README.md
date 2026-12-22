@@ -118,8 +118,10 @@ when non-empty, ignores rejected/empty reads, rechecks any known value before ea
 stage, and otherwise binds the attempt to the selected BLE device, the `maxrouter`
 application and the satellite's `OB`/`EXTENDER` role. If the serial is missing but the
 WAN MAC is readable, controller join verification uses the WAN MAC. If both are
-unavailable, automatic controller correlation is skipped and the app tells you to check
-the Mesh page for the new node. It still refuses writes when upgrade status (`aa13`)
+unavailable, the app snapshots the controller mesh before pairing and verifies the join
+by a fresh before/after topology difference: exactly one new non-controller satellite
+node in `NETWORKMAP_ALL` with a matching active `LINKSPEEDBH_ALL` association. It still
+refuses writes when upgrade status (`aa13`)
 reports `InProcess`/`Downloading` or when download progress (`aa12`) reports partial
 progress (1-99%); a bare `UPGRADING` setup state with no active upgrade evidence is
 treated as stale. A non-empty malformed serial/WAN MAC or an active upgrade blocks
@@ -127,11 +129,22 @@ without writing. Check the Selected satellite card and **View Bluetooth diagnost
 
 - If `aa13` reports `InProcess`/`Downloading` or `aa12` shows partial progress, leave
   the satellite powered until the update finishes, then reconnect and inspect again.
-- If `aa04`/`aa05` reads are rejected or empty, direct pairing may still proceed by
-  BLE selection/application/role, with manual Mesh verification when both are absent.
+- If `aa04`/`aa05` reads are rejected or empty, direct pairing still proceeds by
+  BLE selection/application/role and verifies the join by the new-node mesh comparison.
   If the application or role is unreadable, or the unit is not in `OB`/`EXTENDER`
   mode, pairing remains blocked.
 - Pairing writes never depend on `SETOBCOMPLETE`; do not use that command to bypass checks.
+- If the `ab17` backhaul commit acknowledgement is lost (timeout, GATT drop or radio
+  restart), the app does not retry it. It immediately checks the controller and keeps
+  polling for up to 180 seconds (2-second checks for the first 30 seconds, then 5 seconds)
+  because the commit may have applied even though the BLE reply was lost.
+- After the join is verified, **5 - Finish satellite onboarding and stop the pairing LED**
+  can send `SETOBCOMPLETE` once over Bluetooth. Stock obagent keeps its Bluetooth
+  onboarding service and OBAStatus pairing LED active until onboarding is marked
+  complete. This optional final step matches SURFBoard Central's placement flow; it
+  stops the pairing LED and disables the satellite's WOBA/onboarding Wi-Fi, without
+  changing mesh membership, backhaul or Wi-Fi settings. It is never sent during pairing
+  and is not available until the controller reports the join as verified.
 
 ### WOBA local admin setup
 
@@ -171,20 +184,26 @@ proprietary TXRATE/RXRATE units are not guessed. Link rate is not throughput.
 
 **Add a mesh node** opens Bluetooth inspection, **direct Bluetooth pairing**, the
 main router's locally reported discovery controls, and a topology refresh. Direct
-pairing mirrors SURFboard Central 4.3.5: it reads the satellite's role, writes
+pairing mirrors SURFBoard Central 4.3.5: it reads the satellite's role, writes
 `EXTENDER` only when the unit reports `OB` (confirming the role by read-back), writes
 the controller's hidden backhaul SSID and password to `ab13`..`ab1a` in 16-character
 fragments P14 → P11, and can optionally set the satellite's local admin login through
 `SET:1`/`SET:2` and `ab1d`..`ab20`. It reads the controller's `WIFI_BH_ALL`
 automatically when that firmware returns the passphrase; if masked, enter the
 existing passphrase or set known backhaul credentials first. **It never sends
-`SETOBCOMPLETE`**, never uses an ARRIS account and never retries a lost write.
-Setting EXTENDER or enabling discovery alone is not reported as a successful join:
-the app polls the controller's network map and backhaul table and requires a fresh
-topology entry with a matching active backhaul association. The optional discovery
-controls use a reviewed, single AUTO_WOBA write with stale/identity checks and
-read-back, with a 1-3600 second timeout. Physical satellite pairing still needs a
-live spare-unit check; portable tests cover the exact fragment order, role guards
+`SETOBCOMPLETE` during pairing**, never uses an ARRIS account and never retries a
+lost write. Setting EXTENDER or enabling discovery alone is not reported as a
+successful join: the app checks the controller immediately after writing and then
+polls the network map and backhaul table for up to 180 seconds, requiring a fresh
+topology entry with a matching active backhaul association (or, when both identity
+reads were unavailable, exactly one new node in the before/after mesh difference).
+A lost `ab17` commit acknowledgement is treated as an uncertain commit and verified
+rather than retried. After a verified join, a separate optional finish step can send
+`SETOBCOMPLETE` once to stop the pairing LED and Bluetooth onboarding service. The
+optional discovery controls use a reviewed, single AUTO_WOBA write with
+stale/identity checks and read-back, with a 1-3600 second timeout. Live pairing on a
+W31 was observed after `ab17`'s acknowledgement was lost; portable tests cover the
+exact fragment order, role guards, commit-uncertain tracking, new-node verification
 and failure boundaries.
 
 ### Record a stalled onboarding state

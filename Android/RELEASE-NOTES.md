@@ -1,3 +1,14 @@
+Android 0.5.8 makes direct satellite pairing respond to the actual join timing and recover cleanly from a lost backhaul-commit acknowledgement.
+
+- **Lost `ab17` acknowledgement handled as uncertain, not failed:** `ab17` (P11 backhaul passphrase) commits the backhaul and makes the satellite restart its radio. Its BLE acknowledgement can fail even when the commit applied (observed live on W31). The app now records that the commit slot was attempted, never retries it, and immediately verifies the controller instead of reporting pairing as failed.
+- **Faster, longer join tracking:** the app checks the controller immediately after the Bluetooth writes, then polls every 2 seconds for the first 30 seconds and every 5 seconds after that, for up to 180 seconds, with elapsed time in the status line.
+- **Identity-less join verification:** when both serial and WAN MAC reads were rejected, the app snapshots the mesh before pairing and verifies the join by finding exactly one new non-controller satellite node in `NETWORKMAP_ALL` with a matching active `LINKSPEEDBH_ALL` association. Discovery-table entries, inactive links, client nodes and multiple new nodes are not accepted.
+- **Finish onboarding to stop the pairing LED:** after a verified join, an optional separate step sends `SETOBCOMPLETE` once over Bluetooth. Stock `obagent` keeps its Bluetooth onboarding service and pairing LED active until onboarding is marked complete; this matches SURFBoard Central's placement flow, clears the pairing LED, and disables WOBA/onboarding Wi-Fi without changing mesh membership, backhaul or Wi-Fi settings. It is never part of pairing and is unavailable until the join is verified.
+- **Bluetooth diagnostics:** the diagnostic log now records operation durations, failed/timed-out operations and stage markers (slot names only; values stay withheld).
+- **Tests:** portable tests cover commit-uncertain tracking, new-node verification (positive, stale, unread, discovery-only, inactive, ambiguous and client-only cases), guarded one-shot completion, lost completion acknowledgement and trace redaction.
+
+Includes Android 0.5.7 identity-optional pairing, 0.5.6 serial-optional MAC pairing, 0.5.5 hostname display and 0.5.4 direct satellite pairing.
+
 Android 0.5.7 makes direct satellite pairing follow the official extender flow when the satellite rejects both identity reads.
 
 - **Identity reads optional:** the official SURFBoard Central `PairRouterSuccess*` flow reads role, firmware versions and backhaul, but does not require the serial (`aa04`) or WAN MAC (`aa05`) reads before writing. Direct pairing now validates whichever of serial/WAN MAC is readable, ignores rejected/empty reads, and otherwise binds the attempt to the selected BLE device, `maxrouter` application and `OB`/`EXTENDER` role. A readable identity is still rechecked before every stage.

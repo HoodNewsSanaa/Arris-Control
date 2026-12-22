@@ -126,6 +126,7 @@ internal static class SatelliteBleSelfTests
         Check(wire.Mode == "EXTENDER", "Role did not become EXTENDER.");
         Check(session.RoleAcknowledged && session.BackhaulAcknowledged && session.AdminAcknowledged && !session.Faulted, "Pairing flags are wrong.");
         Check(wire.Writes.All(w => w.Uuid != BleSetupProtocol.Complete), "Direct pairing must never send SETOBCOMPLETE.");
+        Check(session.AttemptedWrites == expected.Length && session.BackhaulCommitAttempted && session.LastAttemptedUuid == BleSetupProtocol.Uuid(0xab1d), "Pairing progress counters were wrong.");
         Check(wire.Reads.Contains(SatelliteBleProtocol.Mode), "The role was not confirmed by read-back.");
         await RefuseAsync(() => session.PairAsync(default), "A completed pairing session ran again.");
         Check(wire.Writes.Count == expected.Length, "A repeated call sent extra writes.");
@@ -144,6 +145,11 @@ internal static class SatelliteBleSelfTests
             var stopped = new SatelliteBleSession(broken, Target, "OB", Ssid, Psk, Admin);
             await RefuseAsync(() => stopped.PairAsync(default), $"Failure at write {failure} was not reported.");
             Check(stopped.Faulted && broken.Writes.Count == failure, $"Pairing continued or did not send the failing write at boundary {failure}.");
+            // The P11 passphrase commit slot is write 9 in the full OB + admin sequence.
+            // Once it has been attempted, a lost acknowledgement must be treated as an
+            // uncertain commit rather than as evidence that nothing was applied.
+            Check((failure >= 9) == stopped.BackhaulCommitAttempted, $"Commit-attempt flag was wrong at boundary {failure}.");
+            if (failure == 9) Check(stopped.LastAttemptedUuid == BleSetupProtocol.Uuid(0xab17), "The commit write was not recorded as the last attempted write.");
             await RefuseAsync(() => stopped.WriteRoleAsync(default), "A faulted session accepted another role write.");
             await RefuseAsync(() => stopped.WriteBackhaulAsync(default), "A faulted session accepted another backhaul write.");
             await RefuseAsync(() => stopped.WriteAdminAsync(default), "A faulted session accepted another admin write.");
@@ -223,6 +229,58 @@ internal static class SatelliteBleSelfTests
         await RefuseAsync(() => betweenSession.WriteBackhaulAsync(new CancellationToken(true)), "Cancellation between stages was ignored.");
         Check(cancelledBetween.Writes.Count == 1, "Cancellation after the role stage sent backhaul writes.");
 
-        Console.WriteLine("PASS: direct satellite Bluetooth pairing - role read/write, exact P14..P11 backhaul fragments, optional admin login, preflight/identity/upgrade guards and all 19 failure boundaries; never sends SETOBCOMPLETE.");
+        // Progress tracing records slots and stages only, never credential or identity values.
+        var trace = new List<string>();
+        var tracedWire = new FakeWire { Serial = "", Mac = "" };
+        tracedWire.RejectedReads.Add(BleSetupProtocol.Serial); tracedWire.RejectedReads.Add(BleSetupProtocol.Mac);
+        await new SatelliteBleSession(tracedWire, new CloudDevice("W31", "", ""), "OB", Ssid, Psk, Admin, trace.Add).PairAsync(default);
+        Check(trace.Any(t => t.Contains("backhaul commit slot ab17")) && trace.Any(t => t.Contains("admin slot ab1d")), "Pairing trace omitted stage markers.");
+        Check(trace.All(t => !t.Contains(Ssid) && !t.Contains(Psk) && !t.Contains(Admin.Password) && !t.Contains(Admin.UserName)), "Pairing trace leaked a value.");
+
+        // Official placement flow final step: after a verified join, SETOBCOMPLETE is a
+        // separate one-shot write. It is never part of PairAsync and never retried.
+        var completeWire = new FakeWire { Mode = "EXTENDER" };
+        var completion = new SatelliteBleCompletion(completeWire, Target, trace.Add);
+        Check(await completion.CompleteAsync(default), "Onboarding completion was not acknowledged.");
+        Check(completion.Attempted && completion.Acknowledged, "Completion flags were wrong.");
+        Check(completeWire.Writes.Count == 1 && completeWire.Writes[0] == new BleSetupWrite(BleSetupProtocol.Complete, BleSetupProtocol.CompleteValue), "Completion did not send exactly SETOBCOMPLETE to aa1a.");
+        await RefuseAsync(() => completion.CompleteAsync(default), "Completion could be sent twice.");
+        Check(completeWire.Writes.Count == 1, "A repeated completion sent another write.");
+        Check(trace.All(t => !t.Contains(Ssid) && !t.Contains(Psk)), "Completion trace leaked a value.");
+
+        // Lost completion acknowledgement: one attempt, no retry, reported as uncertain.
+        var completeLost = new FakeWire { Mode = "EXTENDER", FailWrite = 1 };
+        var lostCompletion = new SatelliteBleCompletion(completeLost, Target);
+        await RefuseAsync(() => lostCompletion.CompleteAsync(default), "A lost completion acknowledgement was reported as success.");
+        Check(lostCompletion.Attempted && !lostCompletion.Acknowledged && completeLost.Writes.Count == 1, "Lost completion acknowledgement was retried or misreported.");
+        await RefuseAsync(() => lostCompletion.CompleteAsync(default), "A lost completion attempt was retried.");
+        Check(completeLost.Writes.Count == 1, "A lost completion attempt sent a second write.");
+
+        // Completion guards: wrong application/role/identity, active upgrade or missing
+        // writable aa1a all refuse before writing. Identity-less extender completion works.
+        foreach (var bad in new[]
+        {
+            new FakeWire { Mode = "EXTENDER", AppName = "other-device" },
+            new FakeWire { Mode = "OB" }, new FakeWire { Mode = "MAINAP" },
+            new FakeWire { Mode = "EXTENDER", Serial = "OTHERSERIAL12" },
+            new FakeWire { Mode = "EXTENDER", Mac = "001122334477" },
+            new FakeWire { Mode = "EXTENDER", Upgrade = "InProcess" },
+            new FakeWire { Mode = "EXTENDER", Upgrade = "LatestSoftwareInstalled", Download = "42%" }
+        })
+        {
+            var refusedComplete = new SatelliteBleCompletion(bad, Target);
+            await RefuseAsync(() => refusedComplete.CompleteAsync(default), "Completion preconditions were ignored.");
+            Check(bad.Writes.Count == 0 && !refusedComplete.Attempted, "A guarded completion still wrote.");
+        }
+        var noCompleteChar = new FakeWire { Mode = "EXTENDER" };
+        noCompleteChar.Missing.Add(BleSetupProtocol.Complete);
+        await RefuseAsync(() => new SatelliteBleCompletion(noCompleteChar, Target).CompleteAsync(default), "Missing aa1a was not refused.");
+        Check(noCompleteChar.Writes.Count == 0, "Missing aa1a still received a write.");
+        var identitylessComplete = new FakeWire { Mode = "EXTENDER", Serial = "", Mac = "" };
+        identitylessComplete.RejectedReads.Add(BleSetupProtocol.Serial); identitylessComplete.RejectedReads.Add(BleSetupProtocol.Mac);
+        Check(await new SatelliteBleCompletion(identitylessComplete, new CloudDevice("W31", "", "")).CompleteAsync(default), "An identity-less EXTENDER could not be completed.");
+        Check(identitylessComplete.Writes.Count == 1 && identitylessComplete.Writes[0].Uuid == BleSetupProtocol.Complete, "Identity-less completion sent the wrong write.");
+
+        Console.WriteLine("PASS: direct satellite Bluetooth pairing - role read/write, exact P14..P11 backhaul fragments, optional admin login, preflight/identity/upgrade guards, commit-uncertain tracking, all 19 failure boundaries, tracing without values and guarded one-shot post-join SETOBCOMPLETE; pairing never sends SETOBCOMPLETE.");
     }
 }

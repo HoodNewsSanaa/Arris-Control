@@ -21,9 +21,12 @@ namespace ArrisControl;
 ///  * ab1c SET:1 / SET:2 plus ab1d..ab20 write the local admin username/password in the
 ///    same 16-character fragment scheme (optional here).
 ///
-/// SETOBCOMPLETE (aa1a) is deliberately NOT part of this flow: it starts obagent's
-/// shutdown/restart timer and is not needed to join a backhaul. Pairing success is
-/// verified from the controller's network map and backhaul table instead.
+/// SETOBCOMPLETE (aa1a) is deliberately NOT part of the pairing write sequence: it
+/// starts obagent's shutdown timer and is not needed to join a backhaul. Pairing success
+/// is verified from the controller's network map and backhaul table first. Only after
+/// that verified join, SatelliteBleCompletion can send SETOBCOMPLETE once (the same
+/// final step as SURFboard Central's placement flow) to persist onboarding completion
+/// and stop the pairing LED / Bluetooth onboarding service.
 /// </summary>
 internal static class SatelliteBleProtocol
 {
@@ -132,7 +135,8 @@ internal sealed class SatelliteBleSession(
     string observedRole,
     string backhaulSsid,
     string backhaulPassword,
-    RouterCredential? admin = null)
+    RouterCredential? admin = null,
+    Action<string>? trace = null)
 {
     int stage;
     int inFlight;
@@ -140,6 +144,10 @@ internal sealed class SatelliteBleSession(
     public bool RoleAcknowledged { get; private set; }
     public bool BackhaulAcknowledged { get; private set; }
     public bool AdminAcknowledged { get; private set; }
+    public int AttemptedWrites { get; private set; }
+    public string LastAttemptedUuid { get; private set; } = "";
+    /// <summary>True once the write to ab17 (P11 backhaul passphrase, the commit slot) was attempted. The acknowledgement may be lost while obagent restarts the radio; the commit may still have applied.</summary>
+    public bool BackhaulCommitAttempted { get; private set; }
 
     public static string RoleOf(string observedRole)
     {
@@ -194,6 +202,17 @@ internal sealed class SatelliteBleSession(
             throw new RouterException("The satellite does not expose the complete writable Bluetooth setup interface for this step. Nothing was written in this step.");
     }
 
+    void BeginWrite(string uuid, string stageName, int index, int total)
+    {
+        AttemptedWrites++;
+        LastAttemptedUuid = uuid;
+        if (uuid == SatelliteBleProtocol.BackhaulPasswordSlots[0]) BackhaulCommitAttempted = true;
+        var marker = uuid == SatelliteBleProtocol.BackhaulPasswordSlots[0]
+            ? $"{stageName} commit slot {uuid[4..8]}"
+            : $"{stageName} slot {uuid[4..8]}";
+        trace?.Invoke($"satellite {marker} ({index}/{total})");
+    }
+
     static RouterException Uncertain(int attempted) =>
         new($"Direct satellite pairing stopped after sending {attempted} write(s) in this step. The last write may have applied. No writes were retried and pairing success is unknown. Keep the satellite powered, inspect it again, and verify the controller's mesh view before any further write.");
 
@@ -216,7 +235,7 @@ internal sealed class SatelliteBleSession(
             {
                 token.ThrowIfCancellationRequested();
                 var bytes = Encoding.UTF8.GetBytes(write.Value);
-                try { attempted++; await wire.WriteAsync(write.Uuid, bytes, token); }
+                try { attempted++; BeginWrite(write.Uuid, "role", attempted, writes.Count); await wire.WriteAsync(write.Uuid, bytes, token); }
                 finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
             }
             string confirmed;
@@ -229,11 +248,11 @@ internal sealed class SatelliteBleSession(
                 throw new RouterException($"The EXTENDER role write was acknowledged, but read-back reported '{confirmed}'. No backhaul writes were sent. Inspect the satellite again.");
             RoleAcknowledged = true; stage = 1;
         }
-        catch (RouterException) { if (attempted > 0) Faulted = true; throw; }
+        catch (RouterException) { if (attempted > 0) { Faulted = true; trace?.Invoke("satellite role write failed; attempt locked"); } throw; }
         catch
         {
             Faulted = true;
-            if (attempted > 0) throw Uncertain(attempted);
+            if (attempted > 0) { trace?.Invoke("satellite role write uncertain; attempt locked"); throw Uncertain(attempted); }
             throw;
         }
         finally { Volatile.Write(ref inFlight, 0); }
@@ -261,16 +280,16 @@ internal sealed class SatelliteBleSession(
             {
                 token.ThrowIfCancellationRequested();
                 var bytes = Encoding.UTF8.GetBytes(write.Value);
-                try { attempted++; await wire.WriteAsync(write.Uuid, bytes, token); }
+                try { attempted++; BeginWrite(write.Uuid, "backhaul", attempted, writes.Count); await wire.WriteAsync(write.Uuid, bytes, token); }
                 finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
             }
             BackhaulAcknowledged = true; stage = 2;
         }
-        catch (RouterException) { if (attempted > 0) Faulted = true; throw; }
+        catch (RouterException) { if (attempted > 0) { Faulted = true; trace?.Invoke("satellite backhaul write failed; attempt locked"); } throw; }
         catch
         {
             Faulted = true;
-            if (attempted > 0) throw Uncertain(attempted);
+            if (attempted > 0) { trace?.Invoke("satellite backhaul write uncertain; attempt locked"); throw Uncertain(attempted); }
             throw;
         }
         finally { Volatile.Write(ref inFlight, 0); }
@@ -292,16 +311,16 @@ internal sealed class SatelliteBleSession(
             {
                 token.ThrowIfCancellationRequested();
                 var bytes = Encoding.UTF8.GetBytes(write.Value);
-                try { attempted++; await wire.WriteAsync(write.Uuid, bytes, token); }
+                try { attempted++; BeginWrite(write.Uuid, "admin", attempted, writes.Count); await wire.WriteAsync(write.Uuid, bytes, token); }
                 finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
             }
             AdminAcknowledged = true; stage = 3;
         }
-        catch (RouterException) { if (attempted > 0) Faulted = true; throw; }
+        catch (RouterException) { if (attempted > 0) { Faulted = true; trace?.Invoke("satellite admin write failed; attempt locked"); } throw; }
         catch
         {
             Faulted = true;
-            if (attempted > 0) throw Uncertain(attempted);
+            if (attempted > 0) { trace?.Invoke("satellite admin write uncertain; attempt locked"); throw Uncertain(attempted); }
             throw;
         }
         finally { Volatile.Write(ref inFlight, 0); }
@@ -318,5 +337,75 @@ internal sealed class SatelliteBleSession(
         await WriteRoleAsync(token);
         await WriteBackhaulAsync(token);
         if (admin is not null) await WriteAdminAsync(token);
+    }
+}
+
+
+/// <summary>
+/// Final, separate onboarding-completion step for a satellite whose mesh join has already
+/// been verified. Mirrors SURFboard Central's placement flow (PlacementListModel.obaComplete):
+/// one SETOBCOMPLETE write to aa1a after the extender is seen in the controller's network map.
+/// In stock obagent this persists the onboarding-complete marker, starts a short shutdown
+/// timer and turns the OBAStatus LED event off when obagent exits; it is not part of pairing
+/// and must not be used to trigger a join. One attempt only, never retried.
+/// </summary>
+internal sealed class SatelliteBleCompletion(
+    IBleSetupWire wire,
+    CloudDevice target,
+    Action<string>? trace = null)
+{
+    int used;
+    public bool Attempted { get; private set; }
+    public bool Acknowledged { get; private set; }
+
+    static string Text(byte[] bytes) => Encoding.UTF8.GetString(bytes).Trim('\0', ' ', '\r', '\n', '\t');
+    async Task<string> TryReadAsync(string uuid, CancellationToken token)
+    {
+        try { return Text(await wire.ReadAsync(uuid, token)); }
+        catch (RouterException) { return ""; }
+    }
+
+    async Task InspectAsync(CancellationToken token)
+    {
+        if (!Text(await wire.ReadAsync(BleSetupProtocol.Uuid(0xaa02), token)).Equals("maxrouter", StringComparison.OrdinalIgnoreCase))
+            throw new RouterException("The connected unit did not identify itself as maxrouter. Nothing was written.");
+        var serial = (await TryReadAsync(BleSetupProtocol.Serial, token)).ToUpperInvariant();
+        var mac = BleSetupProtocol.DecodeMac(Encoding.UTF8.GetBytes(await TryReadAsync(BleSetupProtocol.Mac, token)));
+        SatelliteBleProtocol.ValidateOptionalIdentity(serial, mac);
+        if ((target.Mac.Length > 0 && mac != target.Mac) || (target.Serial.Length > 0 && serial != target.Serial))
+            throw new RouterException("The connected satellite identity changed. Nothing was written.");
+        var state = await TryReadAsync(BleSetupProtocol.State, token);
+        var upgrade = await TryReadAsync(BleSetupProtocol.Uuid(0xaa13), token);
+        var download = await TryReadAsync(BleSetupProtocol.Uuid(0xaa12), token);
+        SatelliteBleProtocol.ValidateUpgradeState(state, upgrade, download);
+        var mode = Text(await wire.ReadAsync(SatelliteBleProtocol.Mode, token));
+        SatelliteBleProtocol.ValidateRole(mode);
+        if (mode.ToUpperInvariant() != SatelliteBleProtocol.RoleExtender)
+            throw new RouterException($"This unit reports role '{mode}'. Onboarding completion is only sent to a satellite that already reports EXTENDER. Nothing was written.");
+    }
+
+    // Keep the status line readable without exposing any identity or credential values.
+    public async Task<bool> CompleteAsync(CancellationToken token)
+    {
+        if (Interlocked.Exchange(ref used, 1) != 0)
+            throw new RouterException("This onboarding-completion attempt is closed. Do not resend SETOBCOMPLETE blindly.");
+        if (!wire.CanWrite(BleSetupProtocol.Complete))
+            throw new RouterException("The satellite does not expose the writable onboarding-completion characteristic aa1a. Nothing was written.");
+        await InspectAsync(token);
+        token.ThrowIfCancellationRequested();
+        trace?.Invoke("satellite onboarding completion slot aa1a (SETOBCOMPLETE)");
+        Attempted = true;
+        try
+        {
+            await wire.WriteAsync(BleSetupProtocol.Complete, Encoding.UTF8.GetBytes(BleSetupProtocol.CompleteValue), token);
+            Acknowledged = true;
+            trace?.Invoke("satellite onboarding completion acknowledged");
+            return true;
+        }
+        catch (Exception ex) when (ex is RouterException or OperationCanceledException)
+        {
+            trace?.Invoke("satellite onboarding completion acknowledgement lost; no retry");
+            throw new RouterException("SETOBCOMPLETE was sent once, but its acknowledgement was lost (obagent may already be stopping Bluetooth). It was not retried. Check the satellite LED and Mesh; do not resend blindly.");
+        }
     }
 }

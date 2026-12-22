@@ -54,4 +54,43 @@ internal static class SatelliteJoin
         if (active) return new(false, "Backhaul seen · topology unverified", "An active association was reported, but the selected satellite's joined topology was not confirmed.");
         return new(false, "Waiting for the selected satellite", "A discovery-table entry or role assignment alone does not prove the satellite joined.");
     }
+
+    static HashSet<string> NodeMacs(MeshRouter node) => new[] { node.Mac, node.BackhaulMac }
+        .Concat(node.ReportedMacs ?? []).Select(MeshTopology.Mac).Where(m => m.Length > 0).ToHashSet();
+
+    static bool SameNode(MeshRouter a, MeshRouter b) =>
+        (a.Id.Length > 0 && a.Id == b.Id) || NodeMacs(a).Overlaps(NodeMacs(b));
+
+    /// <summary>
+    /// Join verification for a satellite whose serial and WAN MAC reads were both rejected.
+    /// It cannot be correlated by identity, so it is accepted only when exactly one new
+    /// non-controller router appears in NETWORKMAP_ALL compared with the pre-pairing mesh
+    /// baseline and LINKSPEEDBH_ALL reports an active association for that same node. A
+    /// discovery-table entry alone, an inactive link, a client node or multiple new nodes
+    /// never count as joined.
+    /// </summary>
+    public static SatelliteJoinResult VerifyNewNode(MeshTopology baseline, Snapshot snapshot, CredentialRecord controller, DateTimeOffset selectedAt)
+    {
+        if (snapshot.Time < selectedAt) return new(false, "Waiting for a fresh read", "This mesh snapshot predates satellite selection.");
+        foreach (var key in new[] { "NETWORKMAP_ALL", "LINKSPEEDBH_ALL" })
+            if (!snapshot.Reads.Any(r => r.Key == key && r.Readable))
+                return new(false, "Join unverified", key + ": " + (snapshot.Reads.FirstOrDefault(r => r.Key == key)?.Status ?? "not read"));
+        var after = MeshTopology.Parse(snapshot, controller);
+        var existing = baseline.Routers.Where(n => !n.Controller).ToArray();
+        var added = after.Routers.Where(n => !n.Controller && !existing.Any(b => SameNode(b, n))).ToArray();
+        if (added.Length == 0)
+            return new(false, "Waiting for a new satellite node", "No new non-controller node has appeared compared with the pre-pairing mesh baseline. A discovery-table entry alone is not accepted.");
+        if (added.Length > 1)
+            return new(false, "Multiple new nodes - check Mesh manually", "More than one new non-controller node appeared after pairing; automatic verification will not guess which one is this satellite.");
+        var node = added[0];
+        var active = after.Links.Any(l => l.Parent == controller.Serial && l.Child == node.Id && l.Source.StartsWith("LINKSPEEDBH_ALL", StringComparison.Ordinal));
+        var label = (node.Name.Length > 0 ? node.Name : "new node") + (node.Address.Length > 0 ? " at " + node.Address : "");
+        if (node.InTopology && active)
+            return new(true, "Joined - new satellite verified", "The controller reported one new satellite node (" + label + ") in the network map with a matching active backhaul association. Identity was not available over Bluetooth, so this result is based on the before/after topology difference.");
+        if (node.InTopology)
+            return new(false, "New node in topology - backhaul unverified", "The controller network map contains the new node (" + label + "), but no matching active wireless backhaul was reported.");
+        if (active)
+            return new(false, "Backhaul seen - topology unverified", "An active backhaul association appeared for the new node, but the joined topology entry was not confirmed.");
+        return new(false, "New node found - verification incomplete", "A new node appeared in the controller data, but neither the topology entry nor an active backhaul association was confirmed. A discovery-table entry alone is not proof of joining.");
+    }
 }

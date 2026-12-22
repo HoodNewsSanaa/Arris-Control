@@ -47,13 +47,37 @@ and the stock W31/W30 `obagent` binary shows the exact sequence:
    - optionally set a new satellite local admin login with `SET:1`, four username slots
      P14 → P11, `SET:2`, four password slots P14 → P11.
    Every write is acknowledged. A failed or uncertain write locks the attempt; nothing is
-   retried and no further stage runs.
-4. **Verify on the controller.** The app polls the mesh page (`NETWORKMAP_ALL`,
-   `LINKSPEEDBH_ALL`, `AUTO_WOBA_SAT_STATUS_ALL`) and requires a fresh topology entry for
-   the selected serial/MAC (or WAN MAC alone when the serial was unavailable) plus an
-   active backhaul association (`SatelliteJoin.Verify`). A discovery-table entry alone
-   is not accepted as joined. When both serial and WAN MAC were unavailable, automatic
-   verification is skipped with a message to check Mesh for a new satellite node.
+   retried and no further stage runs. Writing `ab17` (P11 backhaul passphrase) commits
+   the backhaul and makes `obagent` apply it and wait for the radio restart, so its BLE
+   acknowledgement can be lost or time out after the write was applied. The app records
+   that the commit slot was attempted (`BackhaulCommitAttempted`), never retries it, and
+   proceeds to read-only controller verification when that specific acknowledgement fails.
+4. **Verify on the controller.** The app checks immediately after the Bluetooth stage and
+   then polls the mesh page (`NETWORKMAP_ALL`, `LINKSPEEDBH_ALL`,
+   `AUTO_WOBA_SAT_STATUS_ALL`) for up to 180 seconds (every 2 seconds for the first 30
+   seconds, then every 5 seconds). With a readable identity it requires a fresh topology
+   entry for the selected serial/MAC (or WAN MAC alone when the serial was unavailable)
+   plus an active backhaul association (`SatelliteJoin.Verify`). When both serial and WAN
+   MAC were unavailable, it snapshots the mesh before pairing and uses
+   `SatelliteJoin.VerifyNewNode`: exactly one new non-controller satellite node in
+   `NETWORKMAP_ALL` with a matching active `LINKSPEEDBH_ALL` association. A discovery-table
+   entry, inactive link, client node or multiple new nodes never count as joined.
+5. **Finish onboarding (separate, after verified join).** A verified join unlocks
+   **Finish onboarding and stop the pairing LED**. This sends `SETOBCOMPLETE` to `aa1a`
+   once over Bluetooth, matching SURFBoard Central's placement flow
+   (`PlacementListModel.obaComplete` after `mIsExtenderInNetwork`). Stock `obagent` sets
+   the onboarding-complete marker, starts its shutdown timer, turns the OBAStatus LED
+   event off when it exits, and stops the Bluetooth onboarding service; WOBA/onboarding
+   Wi-Fi becomes unavailable. Mesh membership, backhaul and Wi-Fi settings are unchanged.
+   `SETOBCOMPLETE` is never sent during pairing or used to trigger a join, and a lost
+   acknowledgement is not retried.
+
+   **Why the LED stays in the pairing pattern:** stock `obagent` calls
+   `arrisLEDCtl_SetEvents` with OBAStatus `Pairing` (enum 1) while disconnected and
+   `Paired` (enum 2) only while a BLE link is up; on BLE disconnect it returns to
+   `Pairing`. `onboarding.sh` keeps starting `obagent` on each boot until the
+   onboarding-complete flag is set. `SETOBCOMPLETE` persists that flag and causes
+   `obagent` to turn the OBAStatus event off, clearing the pairing pattern.
 
 The optional **Backhaul credentials for the controller** card and **Controller discovery**
 section remain available for recovery or the stock WOBA path, but neither is required for
@@ -61,13 +85,15 @@ direct Bluetooth pairing. A masked passphrase or a missing controller backhaul i
 before any Bluetooth write.
 
 **Verification status:** the exact fragment order, empty-slot clearing, role read-back,
-optional admin writes, identity/upgrade/role guards, cancellation, controller backhaul parsing
-and every one of the 19 possible lost-acknowledgement boundaries are covered by portable
-tests; the Android project compiles against the shared code. Physical satellite pairing has
-not yet been observed on live hardware in this change; the W31 satellite available during
-development was already in EXTENDER mode with its Bluetooth setup service no longer
-advertising. The controller-side join criterion is the same `SatelliteJoin.Verify` used by
-the existing "Check selected satellite" action.
+optional admin writes, identity/upgrade/role guards, cancellation, controller backhaul parsing,
+commit-uncertain tracking, new-node verification, guarded post-join completion and every one
+of the 19 possible lost-acknowledgement boundaries are covered by portable tests; the Android
+project compiles against the shared code. Live W31 pairing was observed on 2026-12-21: the
+`ab17` acknowledgement was lost, the commit had nevertheless applied, the satellite switched
+to EXTENDER and joined the controller (present at 192.168.7.180 with the front-haul SSIDs
+replicated), which motivated the lost-commit verification and identity-less new-node check
+above. The satellite LED remained in the pairing pattern until onboarding completion; that
+is explained and addressed by the separate finish step.
 
 ---
 

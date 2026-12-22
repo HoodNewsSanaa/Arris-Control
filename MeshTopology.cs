@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace ArrisControl;
 
 internal sealed record MeshRouter(string Id,string Name,string Model,string Address,string Mac,string BackhaulMac,bool Controller,
-    IReadOnlyList<string>? ReportedMacs=null);
+    IReadOnlyList<string>? ReportedMacs=null,bool InTopology=false);
 internal sealed record MeshBackhaul(string Parent,string Child,string Kind,string Down,string Up,string Signal,string Source);
 internal static class SavedRouterLabels
 {
@@ -83,12 +83,15 @@ internal sealed record MeshTopology(IReadOnlyList<MeshRouter> Routers,IReadOnlyL
             var deviceMac=Mac(Get(data,"macAddress","MACAddr","mac"));
             var mac=wan.Length>0?wan:deviceMac;
             var deviceType=Get(data,"deviceType").ToLowerInvariant();
-            var router=root?nodes[0]:Find(serial,wan,deviceMac);
+            // Only router/extender/satellite device nodes count as mesh topology routers.
+            // Clients, interfaces and unknown devices must not mark a discovery-table
+            // satellite as topology-verified merely because they share an identity.
+            var router=root?nodes[0]:deviceType is "router" or "extender" or "satellite" or "hne" or "hnc"?Find(serial,wan,deviceMac):null;
             // Interface and client nodes must never become satellite routers.
             if(router is null && deviceType is "router" or "extender" or "satellite" or "hne" or "hnc")
             {
                 var id=serial.Length>0?serial:mac;
-                if(id.Length>0){router=new(id,Get(obj,"text").Length>0?Get(obj,"text"):"Satellite "+nodes.Count,Get(data,"modelName","modelNumber"),Get(data,"ipAddress","IPAddr","ip"),mac,Mac(Get(data,"backhaulMac")),false);nodes.Add(router);}
+                if(id.Length>0){router=new(id,Get(obj,"text").Length>0?Get(obj,"text"):"Satellite "+nodes.Count,Get(data,"modelName","modelNumber"),Get(data,"ipAddress","IPAddr","ip"),mac,Mac(Get(data,"backhaulMac")),false,InTopology:true);nodes.Add(router);}
             }
             if(router is not null)
             {
@@ -97,7 +100,7 @@ internal sealed record MeshTopology(IReadOnlyList<MeshRouter> Routers,IReadOnlyL
                 var aliases=(router.ReportedMacs??[]).Concat(conflict?[]:new[]{wan,deviceMac,Mac(Get(data,"backhaulMac"))})
                     .Where(m=>m.Length>0).Distinct().ToArray();
                 var updated=router with{Name=name.Length>0?name:router.Name,Model=model.Length>0?model:router.Model,Address=ip.Length>0?ip:router.Address,
-                    Mac=router.Mac.Length>0?router.Mac:mac,ReportedMacs=aliases};
+                    Mac=router.Mac.Length>0?router.Mac:mac,ReportedMacs=aliases,InTopology=true};
                 nodes[nodes.IndexOf(router)]=updated;router=updated;
                 if(parent is not null && parent.Id!=router.Id && !edges.Any(e=>e.Parent==parent.Id && e.Child==router.Id))
                     edges.Add(new(parent.Id,router.Id,kind,"Not reported","Not reported","Not reported","NETWORKMAP_ALL"));

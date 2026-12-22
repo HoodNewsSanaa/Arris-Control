@@ -86,6 +86,39 @@ internal static class MeshTopologySelfTests
         Check(!SatelliteJoin.Verify(joined,record,new("W30",record.Serial,record.Mac),selectedAt).Joined,"The controller was selected as its own new satellite.");
         var conflict=WithReads(Fixture());conflict.Data["AUTO_WOBA_SAT_STATUS_ALL"]["AUTO_WOBA_SAT_STATUS"]!["SAT_LIST"]![0]!["MAX_WAN_MAC"]="001122334499";
         Check(!SatelliteJoin.Verify(conflict,record,target,selectedAt).Joined,"Conflicting identity verified a satellite.");
+        // Identity-less pairing verification: only one new non-controller node in
+        // NETWORKMAP_ALL with a matching active LINKSPEEDBH association counts as joined.
+        var baselineSnap=WithReads(Fixture(false));
+        baselineSnap.Data.Remove("NETWORKMAP_ALL");
+        baselineSnap.Data["AUTO_WOBA_SAT_STATUS_ALL"]=Obj("""{"AUTO_WOBA_SAT_STATUS":{"ENABLE":"0","AGENT_TIMEOUT":"180","SAT_LIST":[]}}""");
+        var baselineTopology=MeshTopology.Parse(baselineSnap,record);
+        Check(baselineTopology.Routers.Count==1 && baselineTopology.Routers[0].Controller,"Baseline did not contain only the controller.");
+        Snapshot OneSatellite()
+        {
+            var one=Fixture();
+            var list=one.Data["AUTO_WOBA_SAT_STATUS_ALL"]["AUTO_WOBA_SAT_STATUS"]!["SAT_LIST"]!.AsArray();
+            while(list.Count>1)list.RemoveAt(list.Count-1);
+            var links=one.Data["LINKSPEEDBH_ALL"]["LINKSPEEDBH"]!.AsArray();
+            while(links.Count>1)links.RemoveAt(links.Count-1);
+            return WithReads(one);
+        }
+        var newJoined=OneSatellite();
+        Check(SatelliteJoin.VerifyNewNode(baselineTopology,newJoined,record,selectedAt).Joined,"One new topology router with an active backhaul did not verify.");
+        var newNoLink=OneSatellite();newNoLink.Data["LINKSPEEDBH_ALL"]["LINKSPEEDBH"]![0]!["ACTIVE"]="false";
+        Check(!SatelliteJoin.VerifyNewNode(baselineTopology,newNoLink,record,selectedAt).Joined,"New node without an active backhaul verified.");
+        var discoveryOnly=OneSatellite();
+        discoveryOnly.Data["NETWORKMAP_ALL"]=Obj("""{"HNC":{"data":{"type":"device","deviceType":"gateway","serialNum":"TESTSERIAL123"},"children":[]}}""");
+        Check(!SatelliteJoin.VerifyNewNode(baselineTopology,discoveryOnly,record,selectedAt).Joined,"New discovery-table entry plus active link verified without topology.");
+        Check(!SatelliteJoin.VerifyNewNode(baselineTopology,OneSatellite(),record,DateTimeOffset.UtcNow.AddMinutes(1)).Joined,"A stale snapshot verified a new node.");
+        Check(!SatelliteJoin.VerifyNewNode(baselineTopology,OneSatellite() with{Reads=[]},record,selectedAt).Joined,"Unread topology verified a new node.");
+        var twoNew=WithReads(Fixture());
+        Check(!SatelliteJoin.VerifyNewNode(baselineTopology,twoNew,record,selectedAt).Joined,"Multiple new nodes verified by guessing.");
+        var afterBaseline=MeshTopology.Parse(OneSatellite(),record);
+        Check(!SatelliteJoin.VerifyNewNode(afterBaseline,OneSatellite(),record,selectedAt).Joined,"An already-known node was treated as newly joined.");
+        var clientOnlyNew=OneSatellite();
+        clientOnlyNew.Data["NETWORKMAP_ALL"]=Obj("""{"HNC":{"data":{"type":"device","deviceType":"gateway","serialNum":"TESTSERIAL123"},"children":[{"data":{"type":"interface","ifType":"WIFI-BACKHAUL"},"children":[{"text":"Phone","data":{"type":"device","deviceType":"client","serialNum":"SATELLITE001","WANMACAddr":"00:11:22:33:44:66"},"children":[]}]}]}}""");
+        Check(!SatelliteJoin.VerifyNewNode(baselineTopology,clientOnlyNew,record,selectedAt).Joined,"A client node verified as a new satellite.");
+
         rejected=false;try{LocalWire.ParseResponse(Encoding.UTF8.GetBytes("{\"RESPONSE\":{\"STATUS\":\"SUCCESS\"}}"));}catch(RouterException){rejected=true;}Check(rejected,"Write-only acknowledgement accepted as a protected read.");
         Console.WriteLine("PASS: mesh identity correlation, client exclusion, unknown/ambiguous links, kbps conversion, discovery aliases/bounds and write-only acknowledgement. No network requests.");
         using(var wire=new DiscoveryWire())using(var client=new RouterClient(record,wire))

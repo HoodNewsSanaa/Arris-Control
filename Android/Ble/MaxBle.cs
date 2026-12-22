@@ -143,13 +143,15 @@ internal sealed class BleManager : Java.Lang.Object, IBleSetupWire
         operationFailed = false;
         gatt = device.ConnectGatt(context, false, bridge, BluetoothTransports.Le)
             ?? throw new RouterException("Could not open a Bluetooth connection to the router.");
+        var linked = System.Diagnostics.Stopwatch.StartNew();
         await bridge.Connected.WaitAsync(TimeSpan.FromSeconds(20), token);
-        BleLog.Add("connected; refreshing cached service map");
+        BleLog.Add($"connected in {linked.ElapsedMilliseconds} ms; refreshing cached service map");
         RefreshCache(gatt);
         await Task.Delay(TimeSpan.FromMilliseconds(600), token);
+        var discovered = System.Diagnostics.Stopwatch.StartNew();
         if (!gatt.DiscoverServices()) throw new RouterException("Could not read the router's Bluetooth services.");
         await bridge.ServicesDiscovered.WaitAsync(TimeSpan.FromSeconds(20), token);
-        BleLog.Add($"services discovered: {Map().Count} characteristics");
+        BleLog.Add($"services discovered in {discovered.ElapsedMilliseconds} ms: {Map().Count} characteristics");
     }
     // Android caches each device's service map; after a router reset or state change the stale copy
     // causes GATT_ERROR (133). BluetoothGatt.refresh() is hidden, so it is called by reflection, best effort.
@@ -238,13 +240,19 @@ internal sealed class BleManager : Java.Lang.Object, IBleSetupWire
         ch.WriteType = GattWriteType.Default;
 #pragma warning disable CA1422
         ch.SetValue(value);
+        var started = System.Diagnostics.Stopwatch.StartNew();
         BleLog.Add($"write {MaxBle.Short(uuid)} ({ch.Properties}): {BleLog.Describe(uuid, value)}");
         bridge.BeginWrite(uuid);
         if (!gatt.WriteCharacteristic(ch)) throw new RouterException($"Android refused to send the write to {MaxBle.Short(uuid)} (characteristic allows: {ch.Properties}).");
 #pragma warning restore CA1422
         try { await bridge.Written.WaitAsync(TimeSpan.FromSeconds(15), token); }
-        catch { operationFailed = true; throw; }
-        BleLog.Add($"write {MaxBle.Short(uuid)} acknowledged");
+        catch (Exception ex)
+        {
+            operationFailed = true;
+            BleLog.Add($"write {MaxBle.Short(uuid)} FAILED after {started.ElapsedMilliseconds} ms: {ex.Message}");
+            throw;
+        }
+        BleLog.Add($"write {MaxBle.Short(uuid)} acknowledged in {started.ElapsedMilliseconds} ms");
     }
 
     protected override void Dispose(bool disposing)
