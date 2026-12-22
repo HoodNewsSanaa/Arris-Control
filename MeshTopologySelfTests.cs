@@ -73,6 +73,9 @@ internal static class MeshTopologySelfTests
         Snapshot WithReads(Snapshot value)=>value with{Reads=value.Data.Keys.Select(k=>new ReadResult(k,200,"OK",value.Time,true)).ToList()};
         var joined=WithReads(Fixture());
         Check(SatelliteJoin.Verify(joined,record,target,selectedAt).Joined,"Fresh matching topology/backhaul did not verify the selected satellite.");
+        var serialless=WithReads(Fixture());serialless.Data["NETWORKMAP_ALL"]["HNC"]!["children"]![0]!["children"]![0]!["data"]!["WANMACAddr"]="00:11:22:33:44:66";
+        Check(SatelliteJoin.Verify(serialless,record,new("W30","","001122334466"),selectedAt).Joined,"A satellite with no BLE serial was not verified by WAN MAC.");
+        Check(!SatelliteJoin.Verify(serialless,record,new("W30","","001122334477"),selectedAt).Joined,"A wrong WAN MAC verified a satellite without a serial.");
         Check(!SatelliteJoin.Verify(WithReads(Fixture(false)),record,target,selectedAt).Joined,"Discovery plus an association was mistaken for joined topology.");
         var inactive=WithReads(Fixture());inactive.Data["LINKSPEEDBH_ALL"]["LINKSPEEDBH"]![0]!["ACTIVE"]="false";
         Check(!SatelliteJoin.Verify(inactive,record,target,selectedAt).Joined,"Inactive backhaul was shown as verified.");

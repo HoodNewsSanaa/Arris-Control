@@ -111,23 +111,27 @@ certificate pin; only the CFW port 8080 path uses cleartext HTTP.
 
 ### Satellite Bluetooth diagnostics: UPGRADING and missing identity
 
-Direct satellite pairing refuses to write while the satellite reports setup state
-`UPGRADING` or upgrade status `InProcess`, and it requires a readable serial
-(`aa04`, 12-24 letters/digits) and WAN MAC (`aa05`). If the Selected satellite card
-shows **"The router serial is missing or invalid"** or **"The WAN MAC is missing or
-invalid"**, the app could not read or validate that identity over Bluetooth; it does
-not guess identity from the advertisement and does not write. Check the
-Selected satellite card and **View Bluetooth diagnostic log**:
+Direct satellite pairing requires a readable WAN MAC (`aa05`, 12 hex digits). The
+serial (`aa04`, 12-24 letters/digits) is used when readable, but some firmware builds
+reject or leave `aa04` empty during onboarding/upgrading; the app then identifies the
+satellite by WAN MAC and verifies the join by MAC. It refuses writes while upgrade
+status (`aa13`) reports `InProcess`/`Downloading` or while `UPGRADING` is paired with
+partial download progress (`aa12`, 1-99%). A bare `UPGRADING` state with a non-active
+upgrade status (for example `LatestSoftwareInstalled`) and no partial progress is
+treated as a stale flag and does not block direct pairing. If the WAN MAC is missing
+or invalid, or the serial is non-empty but malformed, the app blocks without writing;
+it does not guess identity from the advertisement. Check the Selected satellite card
+and **View Bluetooth diagnostic log**:
 
 - If `UPGRADING` is paired with moving download progress (`aa12`) or `InProcess`
   upgrade status (`aa13`), leave the satellite powered until the update finishes,
   then reconnect and inspect again.
-- If `UPGRADING` stays without progress, or the serial read returns empty/GATT 115,
-  reconnect and refresh; if the state persists, factory-reset the satellite to a
-  clean `OB` onboarding state and inspect again. Do not send `SETOBCOMPLETE` to
-  bypass the check.
-- Pairing writes remain locked until inspection shows a valid serial, valid WAN MAC,
-  `OB`/`EXTENDER` role and no active upgrade.
+- If a `aa04` serial read is rejected/empty but `aa05` WAN MAC is valid, direct pairing
+  may proceed by WAN MAC. If both identity reads fail, reconnect and refresh; if the
+  state persists, factory-reset the satellite to a clean `OB` onboarding state and
+  inspect again. Do not send `SETOBCOMPLETE` to bypass the check.
+- Pairing writes remain locked until inspection shows a valid WAN MAC, `OB`/`EXTENDER`
+  role and no active upgrade evidence.
 
 ### WOBA local admin setup
 

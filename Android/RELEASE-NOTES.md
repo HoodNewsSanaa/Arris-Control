@@ -1,3 +1,11 @@
+Android 0.5.6 makes direct satellite pairing work when the satellite rejects the serial read.
+
+- **Serial-optional direct pairing:** direct Bluetooth pairing now requires a readable WAN MAC (`aa05`) and uses the serial (`aa04`) when available. If a satellite firmware build rejects or returns an empty `aa04` during onboarding/upgrading, the app identifies the satellite by WAN MAC, rechecks that MAC before every stage and verifies the controller join by MAC as well. A wrong or missing WAN MAC still blocks all writes.
+- **Stale UPGRADING handling:** a bare onboarding state of `UPGRADING` with a non-active upgrade status (for example `LatestSoftwareInstalled`) and no partial download progress no longer blocks direct pairing. `InProcess`/`Downloading` upgrade status, or `UPGRADING` with partial progress (1–99%), still refuses writes.
+- **Tests:** portable tests cover serial-less pairing by MAC, wrong-MAC refusal, stale versus active upgrade states, and controller join verification without a serial.
+
+Includes Android 0.5.5 CFW client hostname display, direct Bluetooth satellite pairing and all 0.5.3 parity fixes.
+
 Android 0.5.5 shows client hostnames on the CFW Network and Monitoring pages.
 
 - **Client hostnames:** CFW Network → Connected Clients and Monitoring → ARP Clients now display the DHCP lease hostname alongside the client's IP address, MAC address, interface and type. A missing hostname is shown as `-` instead of hiding the column. The Mesh clients list continues to use the same joined name data.

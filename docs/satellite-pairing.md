@@ -21,10 +21,15 @@ and the stock W31/W30 `obagent` binary shows the exact sequence:
 
 **App flow (Mesh → Add a mesh node):**
 
-1. **Inspect the new satellite over Bluetooth.** Identity must be readable and differ from
-   the controller; the reported role must be `OB` (factory setup) or `EXTENDER` (already
-   configured satellite with its backhaul missing). `MAINAP` units are refused. Upgrades in
-   progress and incomplete/ambiguous Bluetooth interfaces are refused before any write.
+1. **Inspect the new satellite over Bluetooth.** The WAN MAC (`aa05`) must be readable and
+   differ from the controller; the serial (`aa04`) is used when readable, but some firmware
+   rejects or leaves `aa04` empty in onboarding/upgrading, in which case the app identifies
+   the unit by WAN MAC. The reported role must be `OB` (factory setup) or `EXTENDER` (already
+   configured satellite with its backhaul missing). `MAINAP` units are refused. An active
+   upgrade (upgrade status `InProcess`/`Downloading`, or state `UPGRADING` with partial
+   download progress) and incomplete/ambiguous Bluetooth interfaces are refused before any
+   write; a bare stale `UPGRADING` state with a non-active status and no partial progress is
+   allowed.
 2. **Pair this satellite directly over Bluetooth.** The app reads the controller's
    `WIFI_BH_ALL` with the normal local login. Some firmware returns the real hidden backhaul
    passphrase (the tested W31 CFW returns it); if a build masks it (`********`), the app does
@@ -33,7 +38,7 @@ and the stock W31/W30 `obagent` binary shows the exact sequence:
    the firmware's `setPrimaryBHSSIDs()`; existing satellites using the old key must be
    reprovisioned).
 3. After one explicit confirmation, the app reconnects, re-reads application/serial/WAN
-   MAC/setup state/upgrade status/role, and sends one stage at a time:
+   MAC/setup state/upgrade status/download progress/role, and sends one stage at a time:
    - if role is `OB`: write `aa07 = EXTENDER`, read it back, and require `EXTENDER`;
    - write the backhaul SSID in slots P14 → P11, then the passphrase in slots P14 → P11
      (empty slots are written too, clearing stale fragments);
@@ -43,8 +48,9 @@ and the stock W31/W30 `obagent` binary shows the exact sequence:
    retried and no further stage runs.
 4. **Verify on the controller.** The app polls the mesh page (`NETWORKMAP_ALL`,
    `LINKSPEEDBH_ALL`, `AUTO_WOBA_SAT_STATUS_ALL`) and requires a fresh topology entry for
-   the selected serial/MAC plus an active backhaul association (`SatelliteJoin.Verify`).
-   A discovery-table entry alone is not accepted as joined.
+   the selected serial/MAC (or WAN MAC alone when the serial was unavailable) plus an
+   active backhaul association (`SatelliteJoin.Verify`). A discovery-table entry alone
+   is not accepted as joined.
 
 The optional **Backhaul credentials for the controller** card and **Controller discovery**
 section remain available for recovery or the stock WOBA path, but neither is required for

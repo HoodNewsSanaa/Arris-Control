@@ -29,7 +29,7 @@ internal static class SatelliteBleSelfTests
     sealed class FakeWire : IBleSetupWire
     {
         public string AppName = "maxrouter", Serial = Target.Serial, Mac = Target.Mac;
-        public string State = "PAIRING", Upgrade = "LatestSoftwareInstalled", Mode = "OB";
+        public string State = "PAIRING", Upgrade = "LatestSoftwareInstalled", Download = "", Mode = "OB";
         public readonly HashSet<string> Missing = new(StringComparer.OrdinalIgnoreCase);
         public readonly List<BleSetupWrite> Writes = new();
         public readonly List<string> Reads = new();
@@ -46,6 +46,7 @@ internal static class SatelliteBleSelfTests
                 _ when uuid == BleSetupProtocol.Mac => Mac,
                 _ when uuid == BleSetupProtocol.State => State,
                 _ when uuid == BleSetupProtocol.Uuid(0xaa13) => Upgrade,
+                _ when uuid == BleSetupProtocol.Uuid(0xaa12) => Download,
                 _ when uuid == SatelliteBleProtocol.Mode => Mode,
                 _ => throw new RouterException("Unexpected read " + uuid),
             };
@@ -158,11 +159,28 @@ internal static class SatelliteBleSelfTests
         await new SatelliteBleSession(noAdminWire, Target, "OB", Ssid, Psk).PairAsync(default);
         Check(noAdminWire.Writes.Count == 9, "The optional admin interface should not be required when no admin login is supplied.");
 
+        // Satellite firmware that rejects aa04 (empty serial) can still pair by WAN MAC.
+        var noSerialTarget = new CloudDevice("W31", "", "001122334466");
+        var noSerialWire = new FakeWire { Serial = "" };
+        var noSerialSession = new SatelliteBleSession(noSerialWire, noSerialTarget, "OB", Ssid, Psk);
+        await noSerialSession.PairAsync(default);
+        Check(noSerialWire.Writes.Count == 9 && noSerialSession.BackhaulAcknowledged, "A serial-less satellite with a valid WAN MAC was not paired.");
+        var noSerialWrongMac = new FakeWire { Serial = "", Mac = "001122334477" };
+        await RefuseAsync(() => new SatelliteBleSession(noSerialWrongMac, noSerialTarget, "OB", Ssid, Psk).PairAsync(default), "Serial-less pairing ignored a changed WAN MAC.");
+        Check(noSerialWrongMac.Writes.Count == 0, "Serial-less identity mismatch still wrote.");
+
+        // A stale onboarding UPGRADING flag with a non-active upgrade status does not block;
+        // an actually active upgrade still does (covered above).
+        var staleUpgrade = new FakeWire { State = "UPGRADING", Upgrade = "LatestSoftwareInstalled", Download = "" };
+        await new SatelliteBleSession(staleUpgrade, Target, "OB", Ssid, Psk).PairAsync(default);
+        Check(staleUpgrade.Writes.Count == 9, "A stale UPGRADING state with no active upgrade evidence blocked pairing.");
+
         // Identity, application, upgrade, role-change and read-back guards.
         foreach (var bad in new[]
         {
             new FakeWire { Serial = "OTHERSERIAL12" }, new FakeWire { Mac = "001122334477" },
-            new FakeWire { AppName = "other-device" }, new FakeWire { State = "UPGRADING" },
+            new FakeWire { AppName = "other-device" }, new FakeWire { State = "UPGRADING", Upgrade = "" },
+            new FakeWire { State = "UPGRADING", Upgrade = "LatestSoftwareInstalled", Download = "42%" },
             new FakeWire { Upgrade = "InProcess" }, new FakeWire { Mode = "MAINAP" }, new FakeWire { Mode = "" }
         })
         {

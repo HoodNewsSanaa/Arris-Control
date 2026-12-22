@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ArrisControl;
 
@@ -59,6 +60,41 @@ internal static class SatelliteBleProtocol
         return NormalizeRole(observedRole) == RoleOb
             ? [new BleSetupWrite(Mode, RoleExtender)]
             : [];
+    }
+
+    /// <summary>
+    /// Direct pairing needs a readable WAN MAC to bind writes and verify the join. Some
+    /// satellite firmware builds reject aa04 serial reads while in onboarding/upgrading;
+    /// the official extender flow does not require the serial before writing, so a missing
+    /// serial is allowed when the WAN MAC is valid (MAC becomes the identity).
+    /// </summary>
+    public static void ValidateIdentity(string serial, string mac)
+    {
+        if (!Regex.IsMatch(mac, "^[A-F0-9]{12}$"))
+            throw new RouterException($"The WAN MAC is missing or invalid ({mac.Length} characters received). Direct pairing requires a readable WAN MAC; reconnect and refresh identity. Nothing was written.");
+        if (serial.Length > 0 && !Regex.IsMatch(serial, "^[A-Z0-9]{12,24}$"))
+            throw new RouterException($"The router serial is invalid ({serial.Length} characters received). Reconnect and refresh identity. Nothing was written.");
+    }
+
+    /// <summary>
+    /// True only when there is evidence of an active firmware download/upgrade. A bare
+    /// onboarding state of UPGRADING with a non-active upgrade status (for example
+    /// LatestSoftwareInstalled) and no partial progress is a stale flag and may proceed.
+    /// </summary>
+    public static bool ActiveUpgrade(string state, string upgrade, string download)
+    {
+        var u = upgrade.Trim().ToUpperInvariant();
+        if (u is "INPROCESS" or "IN_PROGRESS" or "IN PROGRESS" or "DOWNLOADING") return true;
+        if (!BleSetupProtocol.IsUpgrading(state)) return false;
+        if (u.Length == 0) return true;
+        var digits = new string(download.Where(char.IsDigit).ToArray());
+        return int.TryParse(digits, out var percent) && percent > 0 && percent < 100;
+    }
+
+    public static void ValidateUpgradeState(string state, string upgrade, string download)
+    {
+        if (ActiveUpgrade(state, upgrade, download))
+            throw new RouterException("The satellite reports an active firmware upgrade. Leave it powered and refresh after it finishes. Nothing was written.");
     }
 
     public static IReadOnlyList<BleSetupWrite> BackhaulWrites(string ssid, string password)
@@ -124,12 +160,13 @@ internal sealed class SatelliteBleSession(
             throw new RouterException("The connected unit did not identify itself as maxrouter. Nothing was written.");
         var serial = Text(await wire.ReadAsync(BleSetupProtocol.Serial, token)).ToUpperInvariant();
         var mac = BleSetupProtocol.DecodeMac(await wire.ReadAsync(BleSetupProtocol.Mac, token));
-        if (serial != target.Serial || mac != target.Mac)
+        SatelliteBleProtocol.ValidateIdentity(serial, mac);
+        if (mac != target.Mac || (target.Serial.Length > 0 && serial != target.Serial))
             throw new RouterException("The connected satellite identity changed. Nothing was written in this step. Inspect the unit again.");
         var state = Text(await wire.ReadAsync(BleSetupProtocol.State, token));
         var upgrade = Text(await wire.ReadAsync(BleSetupProtocol.Uuid(0xaa13), token));
-        if (BleSetupProtocol.IsUpgrading(state) || upgrade.Equals("InProcess", StringComparison.OrdinalIgnoreCase))
-            throw new RouterException("The satellite reports an upgrade in progress or pending. Leave it powered and refresh after it finishes. Nothing was written.");
+        var download = Text(await wire.ReadAsync(BleSetupProtocol.Uuid(0xaa12), token));
+        SatelliteBleProtocol.ValidateUpgradeState(state, upgrade, download);
         var mode = Text(await wire.ReadAsync(SatelliteBleProtocol.Mode, token));
         SatelliteBleProtocol.ValidateRole(mode);
         if (mode.ToUpperInvariant() != expectedRole)

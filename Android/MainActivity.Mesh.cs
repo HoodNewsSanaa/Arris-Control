@@ -132,9 +132,11 @@ public sealed partial class MainActivity
                     {
                         if (!inspection.Application.Trim().Equals("maxrouter", StringComparison.OrdinalIgnoreCase))
                             throw new RouterException("The selected unit did not identify itself as maxrouter.");
-                        var target = new CloudDevice(inspection.Model, inspection.Serial, inspection.Mac);
-                        BleSetupProtocol.ValidateIdentity(target);
-                        if (target.Serial == controller.Serial || target.Mac == controller.Mac)
+                        var serial = inspection.Serial.Trim().ToUpperInvariant();
+                        var mac = BleSetupProtocol.NormalizeMac(inspection.Mac);
+                        SatelliteBleProtocol.ValidateIdentity(serial, mac);
+                        var target = new CloudDevice(inspection.Model, serial, mac);
+                        if ((serial.Length > 0 && serial == controller.Serial) || mac == controller.Mac)
                             throw new RouterException("That is the connected controller. Select the new satellite instead.");
                         SatelliteBleProtocol.ValidateRole(inspection.Role);
                         setup.Target = target; setup.SelectedAt = DateTimeOffset.UtcNow;
@@ -147,10 +149,15 @@ public sealed partial class MainActivity
         },Tone.Primary);
         if (setup.Inspection is { } reading)
         {
-            var node = Card("Selected satellite", setup.Target?.ToString() ?? "Identity unavailable");
+            var targetCaption = setup.Target is null ? "Identity unavailable"
+                : setup.Target.Serial.Length > 0 ? setup.Target.ToString()
+                : setup.Target.Model + " � serial unavailable � " + setup.Target.Mac;
+            var node = Card("Selected satellite", targetCaption);
             StatusRow(node, "New unit role", RouterStatus.Role(reading.Role, "Bluetooth inspection"));
             StatusRow(node, "New unit setup state", RouterStatus.BluetoothSetup(reading.Setup, "Bluetooth inspection"));
             if (setup.IdentityError is not null) node.AddView(Label(setup.IdentityError + " Automatic join verification needs readable serial and WAN MAC; they are not guessed from the advertisement.",14,color:Palette.Warning));
+            if (setup.Target is { Serial.Length: 0, Mac.Length: > 0 } serialless)
+                node.AddView(Label("The serial read was empty or rejected. Direct pairing will identify this satellite by WAN MAC " + serialless.Mac + " and verify the join by MAC. If its upgrade status reports InProcess, wait before pairing.", 14, color: Palette.Warning));
             foreach (var error in reading.Errors) node.AddView(Label(MaxBle.Short(error.Key) + ": " + error.Value,12,color:Palette.Warning));
             Action(node,"View Bluetooth diagnostic log",()=>{ShowReport("Satellite Bluetooth diagnostics","Serial/MAC values are withheld in this log.",BleLog.Export());return Task.CompletedTask;});
         }
