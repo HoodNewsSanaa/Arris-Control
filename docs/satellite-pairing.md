@@ -19,7 +19,18 @@ and the stock W31/W30 `obagent` binary shows the exact sequence:
 | `0000ab1d`..`0000ab20` | Username/password or other `SET:n` value fragments P11..P14. |
 | `0000aa1a` | `SETOBCOMPLETE`. **Not sent by direct pairing**: it starts obagent's shutdown/restart timer and is not needed to join a backhaul. |
 
-**App flow (Mesh → Add a mesh node):**
+**App flow (Mesh → Add a mesh node, Android 0.5.9 guided UI):**
+
+The screen is a four-step sequence with a progress header: **1 Select the new satellite**,
+**2 Pair the satellite**, **3 Verify the satellite joined**, **4 Finish onboarding**.
+Completed steps show green checks, the current step is highlighted, and future steps stay
+dim. Backhaul readiness is read as soon as Bluetooth inspection succeeds; if the firmware
+masks the passphrase, the required password field appears directly in step 2. Optional
+satellite admin credentials and a backhaul password override are under collapsed
+**Pairing options**. Once pairing writes are sent, step 2 disappears so they cannot be
+resent blindly; clean failures are shown inline. Controller status, changing the hidden
+backhaul, optional discovery, diagnostics and refresh live under collapsed **Advanced &
+recovery**.
 
 1. **Inspect the new satellite over Bluetooth.** The `maxrouter` application and an
    `OB`/`EXTENDER` role are required. Serial (`aa04`) and WAN MAC (`aa05`) are validated and

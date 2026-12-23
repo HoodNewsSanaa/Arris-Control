@@ -138,7 +138,7 @@ without writing. Check the Selected satellite card and **View Bluetooth diagnost
   restart), the app does not retry it. It immediately checks the controller and keeps
   polling for up to 180 seconds (2-second checks for the first 30 seconds, then 5 seconds)
   because the commit may have applied even though the BLE reply was lost.
-- After the join is verified, **5 - Finish satellite onboarding and stop the pairing LED**
+- After the join is verified, **4 - Finish onboarding and stop the pairing LED**
   can send `SETOBCOMPLETE` once over Bluetooth. Stock obagent keeps its Bluetooth
   onboarding service and OBAStatus pairing LED active until onboarding is marked
   complete. This optional final step matches SURFBoard Central's placement flow; it
@@ -184,9 +184,17 @@ Backhaul association records are joined to a unique satellite MAC/backhaul MAC.
 Only the mapped standard DOWNLINKRATE/UPLINKRATE values are converted from kbit/s;
 proprietary TXRATE/RXRATE units are not guessed. Link rate is not throughput.
 
-**Add a mesh node** opens Bluetooth inspection, **direct Bluetooth pairing**, the
-main router's locally reported discovery controls, and a topology refresh. Direct
-pairing mirrors SURFBoard Central 4.3.5: it reads the satellite's role, writes
+**Add a mesh node** is a four-step guided flow: **1 Select the new satellite**
+(Bluetooth inspection, compact selected summary), **2 Pair the satellite** (controller
+backhaul readiness is read automatically; masked passphrases prompt inline; optional
+admin login and password overrides are under collapsed **Pairing options**; once writes
+are sent the pair controls are hidden), **3 Verify the satellite joined** (automatic
+polling with **Check controller mesh again**, never resending Bluetooth writes), and
+**4 Finish onboarding and stop the pairing LED** (only after a verified join or the
+guarded identity-less manual path). A progress header marks completed, current and future
+steps; controller flags, hidden-backhaul edits, optional discovery, diagnostics and
+refresh are collapsed under **Advanced & recovery**. Direct pairing mirrors SURFBoard
+Central 4.3.5: it reads the satellite's role, writes
 `EXTENDER` only when the unit reports `OB` (confirming the role by read-back), writes
 the controller's hidden backhaul SSID and password to `ab13`..`ab1a` in 16-character
 fragments P14 → P11, and can optionally set the satellite's local admin login through

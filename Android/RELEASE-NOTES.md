@@ -1,3 +1,14 @@
+Android 0.5.9 turns **Add a mesh node** into a clear four-step guided pairing flow.
+
+- **Sequential progress header:** shows steps 1-4 (Select satellite, Pair over Bluetooth, Verify join, Finish onboarding), marking completed steps green, the current step highlighted, and future steps dimmed. Only the current step's controls are expanded.
+- **Step 1 - Select satellite:** one primary **Find and inspect satellite over Bluetooth** action; after inspection the card becomes a compact summary with **Choose a different satellite**. The controller card clutter is removed from the main path.
+- **Step 2 - Pair satellite:** automatically reads the controller's hidden backhaul after inspection and shows readiness inline. If the firmware masks the passphrase, the required password field appears directly in this step. Optional admin credentials and any password override live under collapsed **Pairing options**. The main button is a clear primary **Pair satellite**. After the writes are sent, the pair controls disappear so the writes cannot be resent blindly; clean failures stay inline for review.
+- **Step 3 - Verify join:** automatic post-pair polling reports progress as Step 3 of 4. If the 180-second window expires without confirmation, the card explains the state and offers **Check controller mesh again** without resending Bluetooth writes.
+- **Step 4 - Finish onboarding:** appears only after a verified join (or the guarded identity-less manual path), with a primary **Finish onboarding and stop pairing LED** action and a green completion state when acknowledged.
+- **Advanced & recovery collapsed:** controller onboarding flags, changing the hidden backhaul credentials, optional controller discovery, Bluetooth diagnostics and full refresh moved behind **Show advanced & recovery options**, keeping the normal flow short.
+- Pairing safety behavior is unchanged: each write is sent once, never retried after a lost acknowledgement, the `ab17` commit-uncertain path is verified on the controller, and `SETOBCOMPLETE` remains a separate post-join step.
+- **Tests:** portable shared tests pass; the Android project compiles cleanly.
+
 Android 0.5.8 makes direct satellite pairing respond to the actual join timing and recover cleanly from a lost backhaul-commit acknowledgement.
 
 - **Lost `ab17` acknowledgement handled as uncertain, not failed:** `ab17` (P11 backhaul passphrase) commits the backhaul and makes the satellite restart its radio. Its BLE acknowledgement can fail even when the commit applied (observed live on W31). The app now records that the commit slot was attempted, never retries it, and immediately verifies the controller instead of reporting pairing as failed.
