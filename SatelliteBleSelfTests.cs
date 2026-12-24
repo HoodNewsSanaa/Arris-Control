@@ -30,6 +30,10 @@ internal static class SatelliteBleSelfTests
     {
         public string AppName = "maxrouter", Serial = Target.Serial, Mac = Target.Mac;
         public string State = "PAIRING", Upgrade = "LatestSoftwareInstalled", Download = "", Mode = "OB";
+        public string Wan = "DOWN";
+        public int ProbeRejections;
+        public int ProbeAttempts;
+        public int BackhaulWriteProbeAttempts = -1;
         public readonly HashSet<string> Missing = new(StringComparer.OrdinalIgnoreCase);
         public readonly HashSet<string> RejectedReads = new(StringComparer.OrdinalIgnoreCase);
         public readonly List<BleSetupWrite> Writes = new();
@@ -41,6 +45,13 @@ internal static class SatelliteBleSelfTests
         {
             token.ThrowIfCancellationRequested(); Reads.Add(uuid);
             if (RejectedReads.Contains(uuid)) throw new RouterException("simulated read rejected");
+            if (uuid == SatelliteBleProtocol.BackhaulSsidSlots[0])
+            {
+                ProbeAttempts++;
+                if (ProbeRejections > 0) { ProbeRejections--; throw new RouterException("simulated TR-181 not ready"); }
+                return Task.FromResult(Encoding.UTF8.GetBytes(Ssid));
+            }
+            if (uuid == SatelliteBleProtocol.WanStatus) return Task.FromResult(Encoding.UTF8.GetBytes(Wan));
             var text = uuid switch
             {
                 _ when uuid == BleSetupProtocol.Uuid(0xaa02) => AppName,
@@ -59,6 +70,8 @@ internal static class SatelliteBleSelfTests
             token.ThrowIfCancellationRequested();
             var text = Encoding.UTF8.GetString(value);
             Writes.Add(new BleSetupWrite(uuid, text));
+            if (uuid == BleSetupProtocol.Uuid(0xab16) && BackhaulWriteProbeAttempts < 0)
+                BackhaulWriteProbeAttempts = ProbeAttempts;
             if (FailWrite != 0 && Writes.Count == FailWrite) throw new RouterException("simulated lost acknowledgement");
             if (uuid == SatelliteBleProtocol.Mode && text == SatelliteBleProtocol.RoleExtender && !AcknowledgeRoleWithoutChangingMode)
                 Mode = SatelliteBleProtocol.RoleExtender;
@@ -107,6 +120,20 @@ internal static class SatelliteBleSelfTests
         Refuse(() => SatelliteBleProtocol.BackhaulWrites(Ssid + new string('x', 9), Psk), "An over-long backhaul SSID was accepted.");
         Refuse(() => SatelliteBleProtocol.AdminWrites("", "Fictional-Admin-42!"), "An empty admin username was accepted.");
         Refuse(() => SatelliteBleProtocol.AdminWrites("admin", "short"), "A short admin password was accepted.");
+
+        // Official app readiness handshake: obagent must answer a read of ab13 (served through
+        // TR-181) before the backhaul fragments are sent. Transient rejects are retried read-only.
+        Check(SatelliteBleProtocol.WanIsUp("UP") && SatelliteBleProtocol.WanIsUp("up\0\r\n") && !SatelliteBleProtocol.WanIsUp("DOWN") && !SatelliteBleProtocol.WanIsUp(""), "WAN status parsing failed.");
+        var readyWire = new FakeWire { Mode = "OB", ProbeRejections = 2 };
+        var readySession = new SatelliteBleSession(readyWire, Target, "OB", Ssid, Psk, null, null, TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(5));
+        await readySession.PairAsync(default);
+        Check(readyWire.ProbeAttempts == 3 && readyWire.BackhaulWriteProbeAttempts == 3, "Backhaul writes started before TR-181 readiness was confirmed.");
+        Check(readyWire.Writes.Count == 9 && readySession.BackhaulAcknowledged, "Readiness handshake changed the write sequence or count.");
+        var neverReady = new FakeWire { Mode = "OB", ProbeRejections = 1000 };
+        var neverReadySession = new SatelliteBleSession(neverReady, Target, "OB", Ssid, Psk, null, null, TimeSpan.FromMilliseconds(60), TimeSpan.FromMilliseconds(5));
+        await RefuseAsync(() => neverReadySession.PairAsync(default), "A satellite whose TR-181 never became ready was not refused.");
+        Check(neverReady.Writes.Count == 1 && neverReady.Writes[0] == W(0xaa07, "EXTENDER"), "A readiness timeout still sent backhaul writes or rewrote the role.");
+        Check(neverReadySession.RoleAcknowledged && !neverReadySession.BackhaulAcknowledged && !neverReadySession.BackhaulCommitAttempted && !neverReadySession.Faulted, "A pre-write readiness timeout should leave the backhaul stage uncommitted and retryable after re-inspection.");
 
         // Full pair from OB, including optional admin login: exact write order, no SETOBCOMPLETE.
         var wire = new FakeWire { Mode = "OB" };
@@ -281,6 +308,6 @@ internal static class SatelliteBleSelfTests
         Check(await new SatelliteBleCompletion(identitylessComplete, new CloudDevice("W31", "", "")).CompleteAsync(default), "An identity-less EXTENDER could not be completed.");
         Check(identitylessComplete.Writes.Count == 1 && identitylessComplete.Writes[0].Uuid == BleSetupProtocol.Complete, "Identity-less completion sent the wrong write.");
 
-        Console.WriteLine("PASS: direct satellite Bluetooth pairing - role read/write, exact P14..P11 backhaul fragments, optional admin login, preflight/identity/upgrade guards, commit-uncertain tracking, all 19 failure boundaries, tracing without values and guarded one-shot post-join SETOBCOMPLETE; pairing never sends SETOBCOMPLETE.");
+        Console.WriteLine("PASS: direct satellite Bluetooth pairing - role read/write, official ab13 TR-181 readiness retry/timeout before writes, exact P14..P11 backhaul fragments, WAN status parsing, optional admin login, preflight/identity/upgrade guards, commit-uncertain tracking, all 19 failure boundaries, tracing without values and guarded one-shot post-join SETOBCOMPLETE; pairing never sends SETOBCOMPLETE.");
     }
 }

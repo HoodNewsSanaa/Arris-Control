@@ -34,7 +34,9 @@ internal static class SatelliteBleProtocol
     public const string RoleExtender = "EXTENDER";
 
     public static readonly string Mode = BleSetupProtocol.Uuid(0xaa07);
+    public static readonly string WanStatus = BleSetupProtocol.Uuid(0xaa11);
     public static readonly string SetType = BleSetupProtocol.Uuid(0xab1c);
+    public static readonly string[] CurrentVersionSlots = Enumerable.Range(0xaa09, 4).Select(BleSetupProtocol.Uuid).ToArray();
 
     // P11..P14 slots. BleSetupProtocol.Fragments writes them P14, P13, P12, P11.
     public static readonly string[] BackhaulSsidSlots = Enumerable.Range(0xab13, 4).Select(BleSetupProtocol.Uuid).ToArray();
@@ -49,6 +51,11 @@ internal static class SatelliteBleProtocol
     public static bool AllowWrite(string uuid) => WriteUuids.Contains(uuid);
 
     public static string NormalizeRole(string role) => role.Trim().ToUpperInvariant();
+
+    // obagent's aa11 WAN-status read returns "UP"/"DOWN" (the official app matches "up"
+    // case-insensitively). Trim NUL/padding from the GATT value before matching.
+    public static bool WanIsUp(string value) =>
+        value.Trim('\0', ' ', '\r', '\n', '\t').Equals("UP", StringComparison.OrdinalIgnoreCase);
 
     public static void ValidateRole(string role)
     {
@@ -136,10 +143,14 @@ internal sealed class SatelliteBleSession(
     string backhaulSsid,
     string backhaulPassword,
     RouterCredential? admin = null,
-    Action<string>? trace = null)
+    Action<string>? trace = null,
+    TimeSpan? readinessTimeout = null,
+    TimeSpan? readinessPoll = null)
 {
     int stage;
     int inFlight;
+    readonly TimeSpan readinessTimeout = readinessTimeout ?? TimeSpan.FromSeconds(60);
+    readonly TimeSpan readinessPoll = readinessPoll ?? TimeSpan.FromSeconds(1);
     public bool Faulted { get; private set; }
     public bool RoleAcknowledged { get; private set; }
     public bool BackhaulAcknowledged { get; private set; }
@@ -258,6 +269,33 @@ internal sealed class SatelliteBleSession(
         finally { Volatile.Write(ref inFlight, 0); }
     }
 
+    /// <summary>
+    /// The official app waits for a successful read of ab13 (P11 backhaul SSID) before
+    /// writing the backhaul. obagent serves that read through CCSP/TR-181, so it is the
+    /// readiness signal for the configuration backend after a role write and before the
+    /// commit write. Rejected reads are retried read-only; no write is sent while waiting.
+    /// </summary>
+    async Task WaitForBackhaulReadyAsync(CancellationToken token)
+    {
+        trace?.Invoke("satellite waiting for TR-181 readiness (read ab13)");
+        var deadline = DateTime.UtcNow + readinessTimeout;
+        RouterException? last = null;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            try { await wire.ReadAsync(SatelliteBleProtocol.BackhaulSsidSlots[0], token); break; }
+            catch (OperationCanceledException) { throw; }
+            catch (RouterException ex) { last = ex; }
+            if (DateTime.UtcNow >= deadline)
+                throw new RouterException(
+                    $"The satellite's configuration service did not become ready over Bluetooth within {(int)readinessTimeout.TotalSeconds} seconds. No backhaul credentials were written; re-inspect the satellite and try again."
+                    + (last is null ? "" : " Last read result: " + last.Message));
+            var remaining = deadline - DateTime.UtcNow;
+            await Task.Delay(remaining < readinessPoll ? remaining : readinessPoll, token);
+        }
+        trace?.Invoke("satellite TR-181 ready; starting backhaul writes");
+    }
+
     /// <summary>Stage 2: write the controller's backhaul credentials in 16-character fragments (P14 -> P11), committing on P11's passphrase.</summary>
     public async Task WriteBackhaulAsync(CancellationToken token)
     {
@@ -276,6 +314,7 @@ internal sealed class SatelliteBleSession(
             }
             await InspectAsync(role, token);
             token.ThrowIfCancellationRequested();
+            await WaitForBackhaulReadyAsync(token);
             foreach (var write in writes)
             {
                 token.ThrowIfCancellationRequested();

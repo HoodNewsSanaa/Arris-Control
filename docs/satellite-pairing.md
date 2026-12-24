@@ -1,25 +1,34 @@
 # Pairing a satellite node to the main node (offline)
 
-## Direct Bluetooth pairing (Android 0.5.4)
+## Direct Bluetooth pairing (Android 0.5.10)
 
-Android 0.5.4 adds the official app's Bluetooth path for adding a satellite. It needs only
-the phone's Bluetooth link to the satellite and the normal local connection to the controller:
-no satellite Wi-Fi password, no phone LAN/WOBA reachability, no ARRIS account and no manual
-WOBA inspection.
+Android 0.5.4 added the official app's Bluetooth path for adding a satellite. Android
+0.5.10 aligns it with a source review of SURFBoard Central 4.3.5 (`PairRouterSuccess*`,
+`PlacementList*`, `ConnectInternetFragment`, `RegisteringDevicePresenter`) and the stock
+W31/W30 `obagent`/`libarris_utils` binaries. It needs only the phone's Bluetooth link to
+the satellite and the normal local connection to the controller: no satellite Wi-Fi
+password, no phone LAN/WOBA reachability, no ARRIS account and no manual WOBA inspection.
 
-Inspection of SURFboard Central 4.3.5 (`PairRouterSuccessPresenter` / `PairRouterSuccessModel`)
-and the stock W31/W30 `obagent` binary shows the exact sequence:
+### Official-app and firmware sequence
 
-| GATT characteristic | Meaning |
+| GATT characteristic | Meaning and firmware behavior |
 | --- | --- |
-| `0000aa07-...` | Device role (`OB`, `EXTENDER`, `MAINAP`). Writing `EXTENDER` calls `arrisUtils_setDeviceMode_EXTENDER()` and is confirmed by reading the role back. |
-| `0000ab13`..`0000ab16` | Backhaul SSID fragments P11..P14 (16 characters each). Written P14 → P11. |
-| `0000ab17`..`0000ab1a` | Backhaul passphrase fragments P11..P14. Written P14 → P11. Writing `ab17` (P11) commits: `obagent` applies `Device.WiFi.SSID.1.SSID` and `Device.WiFi.AccessPoint.1.Security.KeyPassphrase` and waits for the radio restart (`_wlrestart_`). |
-| `0000ab1c` | `SET:1` / `SET:2` selector for the local admin login (and vendor cloud fields). |
-| `0000ab1d`..`0000ab20` | Username/password or other `SET:n` value fragments P11..P14. |
-| `0000aa1a` | `SETOBCOMPLETE`. **Not sent by direct pairing**: it starts obagent's shutdown/restart timer and is not needed to join a backhaul. |
+| `0000aa07-...` | Device role (`OB`, `EXTENDER`, `MAINAP`). Official add-satellite flow writes `EXTENDER` when the unit reports `OB`; `obagent` calls `arrisUtils_setDeviceMode_EXTENDER()` (writes `/data/arris_device_mode` and commits). |
+| `0000ab13`..`0000ab16` | Backhaul SSID fragments P11..P14 (16 characters each), written P14 -> P11. |
+| `0000ab17`..`0000ab1a` | Backhaul passphrase fragments P11..P14, written P14 -> P11. Writing `ab17` (P11) is the commit: `obagent` builds the BH TR-181 config (`Device.WiFi.SSID.1.SSID` + `Device.WiFi.AccessPoint.1.Security.KeyPassphrase`), waits for `_wlrestart_`/radio readiness, then calls `CcspBaseIf_setParameterValues`. |
+| `0000ab1b` | `PBHWiFiApply` exists in `obagent` (`obaCharsConfig2` entry 26), but the official app never writes it; writing `ab17` itself applies the backhaul. |
+| `0000ab1c` | `SET:1` / `SET:2` selector (`Key`) for local admin/cloud fields. |
+| `0000ab1d`..`0000ab20` | Username/password or other `SET:n` value fragments P11..P14 (`Value1`..`Value4`). |
+| `0000aa11` | WAN status. Official app reads/notifies this after the backhaul writes; `obagent` returns `UP`/`DOWN` from `Device.X_ARRIS_COM_General.StatusEvents.WANStatus`. |
+| `0000aa09`..`0000aa0c` | Firmware version fragments, read by the official app after the role stage and used for the main-AP DFS compatibility check. |
+| `0000aa1a` | `SETOBCOMPLETE`. **Not sent by direct pairing**: `obagent` calls `arrisUtils_setOnboardingComplete(1)`, starts its shutdown timer and stops the OBA service/LED. |
 
-**App flow (Mesh → Add a mesh node, Android 0.5.9 guided UI):**
+The official app's pre-write handshake also matters: after the role stage it reads
+`ab13` (`verifyTR181UP` -> `readPElevenWifiSSID`). `obagent` serves that read by querying
+CCSP/TR-181, so a successful read is the readiness signal for the configuration backend.
+The official app retries that read-only probe before sending any backhaul writes.
+
+### App flow
 
 The screen is a four-step sequence with a progress header: **1 Select the new satellite**,
 **2 Pair the satellite**, **3 Verify the satellite joined**, **4 Finish onboarding**.
@@ -29,8 +38,8 @@ masks the passphrase, the required password field appears directly in step 2. Op
 satellite admin credentials and a backhaul password override are under collapsed
 **Pairing options**. Once pairing writes are sent, step 2 disappears so they cannot be
 resent blindly; clean failures are shown inline. Controller status, changing the hidden
-backhaul, optional discovery, diagnostics and refresh live under collapsed **Advanced &
-recovery**.
+backhaul, optional discovery, diagnostics, a read-only satellite state check and refresh
+live under collapsed **Advanced & recovery**.
 
 1. **Inspect the new satellite over Bluetooth.** The `maxrouter` application and an
    `OB`/`EXTENDER` role are required. Serial (`aa04`) and WAN MAC (`aa05`) are validated and
@@ -53,18 +62,26 @@ recovery**.
 3. After one explicit confirmation, the app reconnects, re-reads application/serial/WAN
    MAC/setup state/upgrade status/download progress/role, and sends one stage at a time:
    - if role is `OB`: write `aa07 = EXTENDER`, read it back, and require `EXTENDER`;
-   - write the backhaul SSID in slots P14 → P11, then the passphrase in slots P14 → P11
+   - perform the official read-only readiness handshake: read `ab13` (P11 backhaul SSID)
+     and retry rejected reads for up to 60 seconds. No backhaul write is sent until the
+     satellite configuration service answers; a timeout sends only the role write that
+     already succeeded and leaves the backhaul stage uncommitted;
+   - write the backhaul SSID in slots P14 -> P11, then the passphrase in slots P14 -> P11
      (empty slots are written too, clearing stale fragments);
    - optionally set a new satellite local admin login with `SET:1`, four username slots
-     P14 → P11, `SET:2`, four password slots P14 → P11.
+     P14 -> P11, `SET:2`, four password slots P14 -> P11.
    Every write is acknowledged. A failed or uncertain write locks the attempt; nothing is
    retried and no further stage runs. Writing `ab17` (P11 backhaul passphrase) commits
    the backhaul and makes `obagent` apply it and wait for the radio restart, so its BLE
-   acknowledgement can be lost or time out after the write was applied. The app records
+   acknowledgement can be lost or rejected after the write was applied. The app records
    that the commit slot was attempted (`BackhaulCommitAttempted`), never retries it, and
-   proceeds to read-only controller verification when that specific acknowledgement fails.
-4. **Verify on the controller.** The app checks immediately after the Bluetooth stage and
-   then polls the mesh page (`NETWORKMAP_ALL`, `LINKSPEEDBH_ALL`,
+   proceeds to read-only verification when that specific acknowledgement fails.
+4. **Verify the join (satellite + controller).** Immediately after the writes are
+   acknowledged (or the `ab17` commit becomes uncertain), the app switches to Step 3 and
+   shows live inline progress in the card. On the still-open BLE link it also polls the
+   satellite's `aa11` WAN status read-only, just as the official app's
+   `ConnectInternetFragment` does; `UP` is shown inline. In parallel it polls the
+   controller mesh page (`NETWORKMAP_ALL`, `LINKSPEEDBH_ALL`,
    `AUTO_WOBA_SAT_STATUS_ALL`) for up to 180 seconds (every 2 seconds for the first 30
    seconds, then every 5 seconds). With a readable identity it requires a fresh topology
    entry for the selected serial/MAC (or WAN MAC alone when the serial was unavailable)
@@ -72,7 +89,10 @@ recovery**.
    MAC were unavailable, it snapshots the mesh before pairing and uses
    `SatelliteJoin.VerifyNewNode`: exactly one new non-controller satellite node in
    `NETWORKMAP_ALL` with a matching active `LINKSPEEDBH_ALL` association. A discovery-table
-   entry, inactive link, client node or multiple new nodes never count as joined.
+   entry, inactive link, client node or multiple new nodes never count as joined. If the
+   satellite reports WAN `UP` but the controller has not listed it, the timeout message
+   distinguishes that from a satellite backhaul that never came up. **Check controller mesh
+   again** retries controller verification only; it never resends Bluetooth writes.
 5. **Finish onboarding (separate, after verified join).** A verified join unlocks
    **Finish onboarding and stop the pairing LED**. This sends `SETOBCOMPLETE` to `aa1a`
    once over Bluetooth, matching SURFBoard Central's placement flow
@@ -90,6 +110,11 @@ recovery**.
    onboarding-complete flag is set. `SETOBCOMPLETE` persists that flag and causes
    `obagent` to turn the OBAStatus event off, clearing the pairing pattern.
 
+**Read-only satellite state check:** **Advanced & recovery** can reconnect to the selected
+satellite without writing anything and display its role (`aa07`), WAN status (`aa11`),
+current P11 backhaul SSID slot (`ab13`), and firmware-version slots (`aa09`..`aa0c`). This
+is diagnostic only; it does not send `SETOBCOMPLETE` or change configuration.
+
 The optional **Backhaul credentials for the controller** card and **Controller discovery**
 section remain available for recovery or the stock WOBA path, but neither is required for
 direct Bluetooth pairing. A masked passphrase or a missing controller backhaul is reported
@@ -97,11 +122,12 @@ before any Bluetooth write.
 
 **Verification status:** the exact fragment order, empty-slot clearing, role read-back,
 optional admin writes, identity/upgrade/role guards, cancellation, controller backhaul parsing,
-commit-uncertain tracking, new-node verification, guarded post-join completion and every one
-of the 19 possible lost-acknowledgement boundaries are covered by portable tests; the Android
-project compiles against the shared code. Live W31 pairing was observed on 2026-12-21: the
-`ab17` acknowledgement was lost, the commit had nevertheless applied, the satellite switched
-to EXTENDER and joined the controller (present at 192.168.7.180 with the front-haul SSIDs
+commit-uncertain tracking, new-node verification, guarded post-join completion, the `ab13`
+readiness retry/timeout and WAN-status parsing and every one of the 19 possible
+lost-acknowledgement boundaries are covered by portable tests; the Android project compiles
+against the shared code. Live W31 pairing was observed on 2026-12-21: the `ab17`
+acknowledgement was lost, the commit had nevertheless applied, the satellite switched to
+EXTENDER and joined the controller (present at 192.168.7.180 with the front-haul SSIDs
 replicated), which motivated the lost-commit verification and identity-less new-node check
 above. The satellite LED remained in the pairing pattern until onboarding completion; that
 is explained and addressed by the separate finish step.

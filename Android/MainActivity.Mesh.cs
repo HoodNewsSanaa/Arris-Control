@@ -3,6 +3,7 @@ using Android.Content;
 using Android.Graphics;
 using Android.Views;
 using Android.Widget;
+using System.Text;
 using System.Text.Json.Nodes;
 using Color=Android.Graphics.Color;
 
@@ -26,8 +27,22 @@ public sealed partial class MainActivity
         public string CompletionStatus = "";
         public BackhaulRead? Backhaul;
         public string BackhaulError = "";
+        public bool PairingInProgress;
+        public bool Verifying;
+        public string LiveStatus = "";
+        public bool SatelliteWanUp;
+        public string SatelliteWan = "";
     }
     SatelliteSetupState? satelliteSetup;
+    LinearLayout? pairingLiveRow;
+    TextView? pairingLiveLabel;
+    void SetPairingLiveStatus(SatelliteSetupState setup, string text)
+    {
+        setup.LiveStatus = text;
+        if (pairingLiveRow is not null) pairingLiveRow.Visibility = ViewStates.Visible;
+        if (pairingLiveLabel is not null) pairingLiveLabel.Text = text;
+        if (status is not null && !IsDestroyed) status.Text = text;
+    }
     async Task RefreshBackhaulAsync(SatelliteSetupState setup)
     {
         try
@@ -46,41 +61,87 @@ public sealed partial class MainActivity
             return SatelliteJoin.VerifyNewNode(baseline,snapshot,client!.Record,selectedAt);
         return new(false,"Manual verification needed","No pre-pairing mesh baseline is available. Open Mesh and check for a new satellite node with an active backhaul.");
     }
-    async Task<Snapshot> WaitForSatelliteJoinAsync(Snapshot snapshot,SatelliteSetupState setup,CloudDevice? target,MeshTopology? baseline,string? uncertainPrefix,string? verifyError)
+    async Task<Snapshot> WaitForSatelliteJoinAsync(Snapshot snapshot,SatelliteSetupState setup,CloudDevice? target,MeshTopology? baseline,string? uncertainPrefix,string? verifyError,BleManager? monitorBle)
     {
         var meshPage=Catalog.Pages.First(p=>p.Id=="mesh");
         var started=DateTimeOffset.UtcNow;
         var deadline=started.AddSeconds(180);
-        var prefix=uncertainPrefix??"Pairing writes acknowledged. Step 3 of 4 - checking the controller mesh.";
-        setup.PairingStatus=prefix;
-        status.Text=prefix;
+        var prefix=uncertainPrefix??"Step 3 of 4 - writes acknowledged. Checking the satellite and the controller...";
+        setup.Verifying=true;
         setup.Result=null;
+        setup.SatelliteWanUp=false;
+        setup.SatelliteWan="";
+        SetPairingLiveStatus(setup,prefix);
         var latest=snapshot;
+        var nextBleProbe=DateTimeOffset.MinValue;
+        var bleRejects=0;
         while(DateTimeOffset.UtcNow<deadline)
         {
             var elapsed=(int)(DateTimeOffset.UtcNow-started).TotalSeconds;
+            // Official app sequence: after the backhaul writes, the satellite's aa11 WAN
+            // status is the quickest confirmation that its own backhaul came up. This is a
+            // read-only probe on the still-open BLE link; controller mesh verification stays
+            // authoritative and continues if the link/status is unavailable.
+            if(monitorBle is not null && DateTimeOffset.UtcNow>=nextBleProbe)
+            {
+                nextBleProbe=DateTimeOffset.UtcNow.AddSeconds(4);
+                using var probeCts=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                probeCts.CancelAfter(TimeSpan.FromSeconds(4));
+                try
+                {
+                    var bytes=await monitorBle.ReadAsync(SatelliteBleProtocol.WanStatus,probeCts.Token);
+                    var wan=Encoding.UTF8.GetString(bytes).Trim('\0',' ','\r','\n','\t');
+                    if(wan.Length>0)
+                    {
+                        setup.SatelliteWan="WAN "+wan.ToUpperInvariant();
+                        setup.SatelliteWanUp=SatelliteBleProtocol.WanIsUp(wan);
+                        if(setup.SatelliteWanUp) monitorBle=null;
+                    }
+                }
+                catch(OperationCanceledException) when(!lifetime.IsCancellationRequested)
+                {
+                    BleLog.Add("verify: satellite WAN status read timed out; continuing with controller verification");
+                    monitorBle=null;
+                }
+                catch(RouterException ex)
+                {
+                    BleLog.Add("verify: satellite WAN status read failed: "+ex.Message);
+                    if(++bleRejects>=3)
+                    {
+                        monitorBle=null;
+                        if(setup.SatelliteWan.Length==0) setup.SatelliteWan="not readable over Bluetooth";
+                    }
+                }
+            }
             try
             {
                 latest=await client!.ReadPageAsync(meshPage,lifetime.Token);
                 setup.Result=await CheckSatelliteJoinAsync(latest,target,baseline,setup.SelectedAt);
                 if(setup.Result.Joined)
                 {
+                    setup.Verifying=false;
                     setup.PairingStatus=(verifyError is null?"Satellite joined and verified":"Satellite joined after a lost Bluetooth acknowledgement")+" after "+elapsed+"s: "+setup.Result.State+".";
                     status.Text=setup.PairingStatus;
                     return latest;
                 }
-                status.Text="Step 3 of 4 - checking controller mesh ("+elapsed+"s). "+setup.Result.State;
+                var wanNote=setup.SatelliteWan.Length>0?" Satellite: "+setup.SatelliteWan+".":"";
+                SetPairingLiveStatus(setup,"Step 3 of 4 - checking controller mesh ("+elapsed+"s). "+setup.Result.State+wanNote);
             }
-            catch(RouterException ex) { status.Text="Step 3 of 4 - waiting for controller read ("+elapsed+"s). "+ex.Message; }
-            catch(System.Net.Http.HttpRequestException ex) { status.Text="Step 3 of 4 - waiting for controller read ("+elapsed+"s). "+ex.Message; }
+            catch(RouterException ex) { SetPairingLiveStatus(setup,"Step 3 of 4 - waiting for controller read ("+elapsed+"s). "+ex.Message); }
+            catch(System.Net.Http.HttpRequestException ex) { SetPairingLiveStatus(setup,"Step 3 of 4 - waiting for controller read ("+elapsed+"s). "+ex.Message); }
             var delay=elapsed<30?TimeSpan.FromSeconds(2):TimeSpan.FromSeconds(5);
             await Task.Delay(delay,lifetime.Token);
         }
+        setup.Verifying=false;
+        var wanSummary=setup.SatelliteWan.Length>0?" Satellite Bluetooth status: "+setup.SatelliteWan+".":"";
         setup.PairingStatus=(verifyError is null
             ?"Pairing writes were acknowledged, but the controller has not reported the satellite as joined after 180 seconds."
             :"The backhaul commit was sent, but its Bluetooth acknowledgement was lost and the controller has not reported the satellite as joined after 180 seconds.")
+            +(setup.SatelliteWanUp?" The satellite reports its backhaul/WAN is UP; the controller topology may still be catching up.":"")
+            +wanSummary
             +" Use Check controller mesh again or Advanced & recovery below; do not resend the writes blindly."
             +(verifyError is null?"":" Last Bluetooth error: "+verifyError);
+        status.Text=setup.PairingStatus;
         return latest;
     }
     void ShowMesh(Snapshot snapshot,CredentialRecord? previewRecord=null)
@@ -156,8 +217,24 @@ public sealed partial class MainActivity
             satelliteSetup = new(controller, client.SessionPin);
         var setup = satelliteSetup;
         Shell("Add a mesh node");
+        pairingLiveRow=null; pairingLiveLabel=null;
         backAction = async () => { currentPage = Catalog.Pages.First(p => p.Id == "mesh"); ShowRouter(); await Read(); };
         var meshPage = Catalog.Pages.First(p => p.Id == "mesh");
+
+        LinearLayout LiveStatusRow(string initial)
+        {
+            var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+            row.SetGravity(GravityFlags.CenterVertical);
+            row.SetPadding(0, Dp(6), 0, Dp(6));
+            var spin = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleSmall);
+            spin.IndeterminateTintList = Android.Content.Res.ColorStateList.ValueOf(Palette.Accent);
+            row.AddView(spin, new LinearLayout.LayoutParams(Dp(24), Dp(24)));
+            var text = Label(initial, 14, color: Palette.Text);
+            text.SetPadding(Dp(6), 0, 0, 0);
+            row.AddView(text, new LinearLayout.LayoutParams(0, -2, 1));
+            pairingLiveRow = row; pairingLiveLabel = text;
+            return row;
+        }
 
         var activeSatellites = setup.Target is { Serial.Length: 0, Mac.Length: 0 } && setup.Inspection is not null
             ? SatelliteJoin.ActiveSatellites(snapshot, controller) : [];
@@ -198,15 +275,15 @@ public sealed partial class MainActivity
         StepLine(1, "Select the new satellite",
             step1Done ? (role == SatelliteBleProtocol.RoleOb ? "OB ready to pair" : role == SatelliteBleProtocol.RoleExtender ? "EXTENDER selected" : "Selected") : "Scan over Bluetooth",
             step1Done, currentStep == 1, warning: setup.Inspection is not null && setup.Target is null);
-        var step2Detail = step2Done ? "Writes sent" :
+        var step2Detail = setup.PairingInProgress ? "Sending writes over Bluetooth" : step2Done ? "Writes sent" :
             !step1Done ? "Waiting for step 1" :
             setup.PairingStatus.Length > 0 ? "Previous attempt did not finish" :
             backhaulReady ? (backhaul!.PasswordAvailable ? "Ready - controller backhaul available" : "Needs existing backhaul password") :
             "Check controller backhaul";
-        var step2Warning = step1Done && !step2Done && (setup.PairingStatus.Length > 0 || !backhaulReady || setup.BackhaulError.Length > 0);
+        var step2Warning = step1Done && !step2Done && (setup.PairingInProgress || setup.PairingStatus.Length > 0 || !backhaulReady || setup.BackhaulError.Length > 0);
         StepLine(2, "Pair over Bluetooth", step2Detail, step2Done, currentStep == 2, warning: step2Warning);
         StepLine(3, "Verify join on controller",
-            step3Done ? "Joined and verified" : manualCompletion ? "Check Mesh manually" : step2Done ? "Waiting for controller mesh" : "Automatic after pairing",
+            step3Done ? "Joined and verified" : manualCompletion ? "Check Mesh manually" : setup.Verifying ? (setup.SatelliteWanUp ? "Satellite WAN UP - checking controller" : "Checking satellite and controller") : step2Done ? "Waiting for controller mesh" : "Automatic after pairing",
             step3Done, currentStep == 3, warning: manualCompletion && !step3Done);
         StepLine(4, "Finish onboarding / stop LED",
             completionAcknowledged ? "Onboarding complete" : completionReady || manualCompletion ? "Ready" : "After verified join",
@@ -223,6 +300,8 @@ public sealed partial class MainActivity
                 {
                     setup.Device = device; setup.Inspection = inspection; setup.Target = null; setup.Result = null; setup.IdentityError = null;
                     setup.PairingApplied = false; setup.PairingStatus = "";
+                    setup.PairingInProgress = false; setup.Verifying = false; setup.LiveStatus = "";
+                    setup.SatelliteWanUp = false; setup.SatelliteWan = "";
                     setup.CompletionSent = false; setup.CompletionStatus = "";
                     setup.Backhaul = null; setup.BackhaulError = "";
                     try
@@ -326,6 +405,9 @@ public sealed partial class MainActivity
                 adminPass = Input(options, "Satellite admin password (12-64 printable characters)", secret: true);
                 if (backhaul!.PasswordAvailable)
                     overridePass = Input(options, "Backhaul password override (only if the controller value is wrong)", secret: true);
+                var live2 = LiveStatusRow(setup.LiveStatus);
+                live2.Visibility = setup.PairingInProgress ? ViewStates.Visible : ViewStates.Gone;
+                step2.AddView(live2);
                 Action(step2, role == SatelliteBleProtocol.RoleOb ? "Pair satellite (role + backhaul)" : "Pair satellite (backhaul)", async () =>
                 {
                     if (setup.Device is null || setup.Target is null)
@@ -362,7 +444,7 @@ public sealed partial class MainActivity
                         roleStep + next + "Write the backhaul SSID and password in 16-character fragments, P14 -> P11; the P11 password write commits and may restart the satellite's Wi-Fi.\n" +
                         (admin is null ? "" : "Also write the optional satellite local admin username/password via SET:1/SET:2.\n") +
                         (identityless ? "Serial and WAN MAC are unavailable; verification will look for one new satellite node with an active backhaul compared with the pre-pairing mesh baseline.\n" : "") +
-                        "\n" + writes + " acknowledged write(s) total. The app reconnects, rechecks the satellite application, role, optional identity and active-upgrade status before writing, sends each write once and never retries a lost acknowledgement. No SETOBCOMPLETE is sent during pairing. Keep both units powered; the app checks the controller immediately and then polls for up to 180 seconds.", "Pair satellite once")) return;
+                        "\n" + writes + " acknowledged write(s) total. The app reconnects, rechecks the satellite application, role, optional identity and active-upgrade status, waits for the satellite configuration service to answer a read-only readiness check, then sends each write once and never retries a lost acknowledgement. No SETOBCOMPLETE is sent during pairing. Keep both units powered; after writing, the app checks the satellite's WAN status read-only on the same Bluetooth link and verifies the controller mesh for up to 180 seconds.", "Pair satellite once")) return;
                     overridePass?.Text = ""; adminPass.Text = "";
                     setup.Backhaul = freshBackhaul;
                     setup.BackhaulError = "";
@@ -372,42 +454,85 @@ public sealed partial class MainActivity
                         catch (RouterException) { setup.Baseline ??= MeshTopology.Parse(snapshot, client.Record); }
                     }
                     else setup.Baseline ??= MeshTopology.Parse(snapshot, client.Record);
+                    setup.SatelliteWanUp = false; setup.SatelliteWan = "";
+                    setup.Verifying = false; setup.Result = null;
+                    setup.PairingInProgress = true;
+                    SetPairingLiveStatus(setup, "Step 2 of 4 - connecting to the satellite over Bluetooth. Keep both units powered.");
+                    ble?.Dispose();
+                    var pairingBle = new BleManager(this);
+                    ble = pairingBle;
                     SatelliteBleSession? session = null;
                     string? pairingError = null;
                     var commitUncertain = false;
-                    ble?.Dispose(); ble = new BleManager(this);
                     try
                     {
-                        status.Text = "Step 2 of 4 - pairing the satellite over Bluetooth. Keep both units powered.";
-                        await ble.ConnectAsync(setup.Device.Device, lifetime.Token);
-                        session = new SatelliteBleSession(ble, selected, role, freshBackhaul.Name, psk, admin, message => BleLog.Add(message));
+                        await pairingBle.ConnectAsync(setup.Device.Device, lifetime.Token);
+                        SetPairingLiveStatus(setup, "Step 2 of 4 - connected. Waiting for the satellite configuration service and sending the reviewed writes...");
+                        session = new SatelliteBleSession(pairingBle, selected, role, freshBackhaul.Name, psk, admin, message =>
+                        {
+                            BleLog.Add(message);
+                            var line = message switch
+                            {
+                                _ when message.Contains("waiting for TR-181", StringComparison.Ordinal) => "Step 2 of 4 - waiting for the satellite configuration service to become ready...",
+                                _ when message.StartsWith("satellite role", StringComparison.Ordinal) => "Step 2 of 4 - setting the satellite role to EXTENDER...",
+                                _ when message.Contains("backhaul slot ab16", StringComparison.Ordinal) => "Step 2 of 4 - writing the hidden backhaul name over Bluetooth...",
+                                _ when message.Contains("backhaul slot ab1a", StringComparison.Ordinal) => "Step 2 of 4 - writing the hidden backhaul password. The final fragment commits and may restart the satellite radio...",
+                                _ when message.Contains("commit slot ab17", StringComparison.Ordinal) => "Step 2 of 4 - committing the backhaul credentials...",
+                                _ when message.StartsWith("satellite admin", StringComparison.Ordinal) => "Step 2 of 4 - applying the optional satellite admin login...",
+                                _ => "Step 2 of 4 - " + message + ".",
+                            };
+                            SetPairingLiveStatus(setup, line);
+                        });
                         await session.PairAsync(lifetime.Token);
                     }
                     catch (RouterException ex) when (session?.BackhaulCommitAttempted == true)
                     {
                         // ab17 commits the backhaul and obagent restarts the radio. The BLE
-                        // acknowledgement can be lost or time out after the write was applied.
-                        // Never retry; verify the controller immediately instead.
+                        // acknowledgement can be lost or rejected after the write was applied.
+                        // Never retry; verify read-only on the satellite and controller instead.
                         commitUncertain = true; pairingError = ex.Message;
                         BleLog.Add("pairing: backhaul commit attempted; acknowledgement lost; verifying controller");
-                        setup.PairingStatus = "Backhaul commit was sent, but the Bluetooth acknowledgement was lost while the satellite radio restarted. No write was retried. Checking the controller for the join now.";
-                        status.Text = setup.PairingStatus;
+                        setup.PairingStatus = "Backhaul commit was sent, but the Bluetooth acknowledgement was lost or rejected while the satellite radio restarted. No write was retried. Checking the satellite WAN status and controller for the join now. Last Bluetooth result: " + ex.Message;
+                        SetPairingLiveStatus(setup, setup.PairingStatus);
                     }
                     catch (Exception ex)
                     {
+                        setup.PairingInProgress = false; setup.Verifying = false;
                         setup.PairingApplied = false;
                         setup.PairingStatus = ex is OperationCanceledException
                             ? "Pairing was cancelled before completion. No write was retried; inspect the satellite and controller before trying again."
                             : "Pairing did not finish: " + (ex is RouterException ? ex.Message : "check the satellite and controller before trying again.") + " No write was retried.";
+                        BleLog.Add("pairing stopped: " + (ex is RouterException ? ex.Message : ex.GetType().Name));
+                        ble?.Dispose(); ble = null;
                         ShowAddNode(snapshot);
                         throw;
                     }
-                    finally { ble?.Dispose(); ble = null; }
+                    setup.PairingInProgress = false;
                     setup.PairingApplied = true;
-                    status.Text = "Step 3 of 4 - verifying the satellite join on the controller...";
-                    var latest = await WaitForSatelliteJoinAsync(snapshot, setup, selected, setup.Baseline, commitUncertain ? "Backhaul commit sent; acknowledgement was lost. Step 3 of 4 - verifying the join on the controller." : null, pairingError);
+                    setup.Verifying = true;
+                    setup.Result = null;
+                    setup.LiveStatus = commitUncertain
+                        ? "Step 3 of 4 - backhaul commit sent; checking the satellite WAN status and controller mesh..."
+                        : "Step 3 of 4 - writes acknowledged. Checking the satellite WAN status and controller mesh...";
                     adminUser.Text = ""; adminPass.Text = "";
-                    ShowAddNode(latest);
+                    ShowAddNode(snapshot);
+                    try
+                    {
+                        var latest = await WaitForSatelliteJoinAsync(snapshot, setup, selected, setup.Baseline,
+                            commitUncertain ? "Backhaul commit sent; acknowledgement was lost or rejected. Step 3 of 4 - verifying the join read-only." : null,
+                            pairingError, pairingBle);
+                        ShowAddNode(latest);
+                    }
+                    catch (Exception)
+                    {
+                        setup.Verifying = false; setup.PairingInProgress = false;
+                        ShowAddNode(snapshot);
+                        throw;
+                    }
+                    finally
+                    {
+                        if (ReferenceEquals(ble, pairingBle)) { ble?.Dispose(); ble = null; }
+                    }
                 }, Tone.Primary);
             }
         }
@@ -416,6 +541,12 @@ public sealed partial class MainActivity
         if (setup.PairingApplied || setup.Result is not null)
         {
             var verify = Card("3 - Verify the satellite joined", "Automatic check of the controller mesh and active backhaul. No more Bluetooth writes are needed for verification.");
+            if (setup.Verifying)
+            {
+                var live3 = LiveStatusRow(setup.LiveStatus.Length > 0 ? setup.LiveStatus : "Step 3 of 4 - waiting for the satellite and the controller...");
+                live3.Visibility = ViewStates.Visible;
+                verify.AddView(live3);
+            }
             if (setup.Result is { } result)
             {
                 verify.AddView(Label(result.Joined ? "Joined and verified - " + result.State : "Not verified yet - " + result.State, 17, true,
@@ -424,10 +555,12 @@ public sealed partial class MainActivity
                 if (result.Joined && setup.PairingStatus.Contains("lost", StringComparison.OrdinalIgnoreCase))
                     verify.AddView(Label("The Bluetooth acknowledgement was lost; read-only controller verification confirmed the join.", 14, color: Palette.Muted));
             }
-            if (!joined)
+            if (!joined && !setup.Verifying)
             {
                 if (setup.PairingStatus.Length > 0)
                     verify.AddView(Label(setup.PairingStatus, 14, color: Palette.Warning));
+                if (setup.SatelliteWan.Length > 0)
+                    verify.AddView(Label("Satellite Bluetooth check: " + setup.SatelliteWan + (setup.SatelliteWanUp ? " (its backhaul link is up)." : " (its backhaul link has not come up)."), 14, color: setup.SatelliteWanUp ? Palette.Success : Palette.Warning));
                 if (manualCompletion)
                     verify.AddView(Label("Serial and WAN MAC are unavailable, so automatic correlation cannot identify the new node. Check Mesh manually; Step 4 allows a guarded manual confirmation only if Mesh shows the selected EXTENDER as an active satellite.", 14, color: Palette.Warning));
                 Action(verify, "Check controller mesh again", async () =>
@@ -554,6 +687,48 @@ public sealed partial class MainActivity
             });
         }
         else advancedBody.AddView(Label("The controller did not return discovery controls. Refresh its status to see the read result. No pairing command is guessed.", 14));
+        if (setup.Device is not null)
+        {
+            Action(advancedBody, "Read selected satellite state over Bluetooth (read-only)", async () =>
+            {
+                var device = setup.Device!;
+                ble?.Dispose();
+                var checkBle = new BleManager(this);
+                ble = checkBle;
+                try
+                {
+                    await checkBle.ConnectAsync(device.Device, lifetime.Token);
+                    async Task<string> ReadField(string uuid)
+                    {
+                        try
+                        {
+                            var bytes = await checkBle.ReadAsync(uuid, lifetime.Token);
+                            var text = Encoding.UTF8.GetString(bytes).Trim('\0', ' ', '\r', '\n', '\t');
+                            return text.Length > 0 ? text : "(empty)";
+                        }
+                        catch (RouterException ex) { return "unavailable (" + ex.Message + ")"; }
+                    }
+                    var role = await ReadField(SatelliteBleProtocol.Mode);
+                    var wan = await ReadField(SatelliteBleProtocol.WanStatus);
+                    var bh = await ReadField(SatelliteBleProtocol.BackhaulSsidSlots[0]);
+                    var firmware = new StringBuilder();
+                    foreach (var slot in SatelliteBleProtocol.CurrentVersionSlots)
+                    {
+                        var part = await ReadField(slot);
+                        if (!part.StartsWith("unavailable", StringComparison.Ordinal)) firmware.Append(part.Trim().Equals("(empty)", StringComparison.Ordinal) ? "" : part);
+                    }
+                    await Message("Selected satellite state (read-only)",
+                        "Role: " + role + "\nWAN status: " + wan + "\nCurrent backhaul SSID slot (P11): " + bh +
+                        "\nFirmware version: " + (firmware.Length > 0 ? firmware.ToString() : "(not reported)") +
+                        "\n\nRead-only standard Bluetooth state checks. No configuration or SETOBCOMPLETE was written.");
+                    status.Text = "Read-only satellite state check complete.";
+                }
+                finally
+                {
+                    if (ReferenceEquals(ble, checkBle)) { ble?.Dispose(); ble = null; }
+                }
+            });
+        }
         if (setup.Inspection is not null)
             Action(advancedBody, "View Bluetooth diagnostic log", () =>
             {

@@ -1,3 +1,13 @@
+Android 0.5.10 aligns direct satellite pairing with the official SURFBoard Central Bluetooth sequence and the stock `obagent` firmware, and fixes the Step 2 feedback gap.
+
+- **Official readiness handshake before writes:** after the role switch and re-check, the app now performs the same read-only probe the official app does: it reads `ab13` (P11 backhaul SSID), which `obagent` serves through CCSP/TR-181. The probe is retried read-only for up to 60 seconds; backhaul credentials are not written until the satellite configuration service answers. This prevents early writes while the role switch/TR-181 backend is still coming up.
+- **Satellite-side WAN confirmation:** while the controller mesh is polled, the app keeps the read-only BLE connection and polls `aa11` (WAN status). `UP` from the satellite is shown inline; controller mesh verification remains authoritative and continues if the BLE status becomes unavailable. Timeout messages now distinguish "satellite WAN UP, controller topology lagging" from "satellite backhaul/WAN has not come up".
+- **No silent Step 2 wait:** immediately after the pairing writes are acknowledged (or the `ab17` commit acknowledgement is lost/rejected), the screen switches to Step 3 and shows a live inline spinner/status. Step 2 also shows live write progress while Bluetooth is connecting and sending. The controller poll now updates the visible card instead of only the off-screen top status line.
+- **Commit-uncertain clarity:** a lost/rejected `ab17` acknowledgement includes the actual Bluetooth result in the status and advanced diagnostics, and still never retries a write.
+- **Read-only satellite check:** **Advanced & recovery** can read the selected satellite's role, WAN status, current backhaul SSID slot, and firmware-version slots over Bluetooth without writing configuration or `SETOBCOMPLETE`.
+- **Firmware findings:** stock `obagent` exposes `ab1b` (`PBHWiFiApply`), but the official app never writes it; writing `ab17` itself builds/applies `Device.WiFi.SSID.1.SSID` + `Device.WiFi.AccessPoint.1.Security.KeyPassphrase` and waits for `_wlrestart_`/radio readiness. `aa1a` (`SETOBCOMPLETE`) remains a separate post-join action.
+- **Tests:** portable tests cover the `ab13` readiness retry/timeout (including that a timeout sends no backhaul writes), WAN status parsing, and the existing 19 write-failure boundaries; the Android project compiles cleanly.
+
 Android 0.5.9 turns **Add a mesh node** into a clear four-step guided pairing flow.
 
 - **Sequential progress header:** shows steps 1-4 (Select satellite, Pair over Bluetooth, Verify join, Finish onboarding), marking completed steps green, the current step highlighted, and future steps dimmed. Only the current step's controls are expanded.
