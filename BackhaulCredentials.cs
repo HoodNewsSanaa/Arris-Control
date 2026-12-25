@@ -94,7 +94,10 @@ internal static class BackhaulCredentials
             || enabledText.Equals("down", StringComparison.OrdinalIgnoreCase));
         var password = Catalog.Text(backhaul[PasswordField]);
         var available = password.Length > 0 && !password.All(c => c == '*') && IsPassword(password);
-        return new(name, available ? password : "", enabled, available);
+        return new(name, available ? password : "", enabled, available)
+        {
+            Radio = BackhaulRadioRead.Parse(backhaul),
+        };
     }
 
     static bool IsPassword(string password)
@@ -107,5 +110,6 @@ internal static class BackhaulCredentials
 /// <summary>Controller backhaul state read from WIFI_BH_ALL. The password is withheld from ToString.</summary>
 internal sealed record BackhaulRead(string Name, string Password, bool Enabled, bool PasswordAvailable)
 {
+    public BackhaulRadioRead Radio { get; init; } = BackhaulRadioRead.Empty;
     public override string ToString() => $"Backhaul {(Enabled ? "enabled" : "disabled")}: {Name} (password {(PasswordAvailable ? "readable" : "not readable")})";
 }

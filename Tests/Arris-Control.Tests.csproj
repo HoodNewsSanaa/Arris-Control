@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Core.cs;../Woba.cs;../WobaSelfTests.cs;../MeshTopology.cs;../MeshTopologySelfTests.cs;../FirmwareLookupCapture.cs;../FirmwareLookupCaptureSelfTests.cs;../WebUiExperiment.cs;../WebUiExperimentSelfTests.cs;../OfflineSetup.cs;../OfflineSetupSelfTests.cs;../Settings.cs;../RouterDiscovery.cs;../CloudAcquisition.cs;../CloudProtocol.cs;../CognitoCrypto.cs;../AcquisitionStore.cs;../SelfTests.cs;../CloudSelfTests.cs;../DiscoverySelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
-    <Compile Include="../RouterStatus.cs" Link="Shared/RouterStatus.cs" /><Compile Include="../RootAccess.cs;../RootAccessSelfTests.cs" Link="Shared/%(Filename)%(Extension)" /><Compile Include="../AuditFixSelfTests.cs" Link="Shared/AuditFixSelfTests.cs" /><Compile Include="../BackhaulCredentials.cs;../BackhaulSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../RouterStatus.cs" Link="Shared/RouterStatus.cs" /><Compile Include="../RootAccess.cs;../RootAccessSelfTests.cs" Link="Shared/%(Filename)%(Extension)" /><Compile Include="../AuditFixSelfTests.cs" Link="Shared/AuditFixSelfTests.cs" /><Compile Include="../BackhaulCredentials.cs;../BackhaulRadioGuard.cs;../BackhaulSelfTests.cs;../BackhaulRadioSelfTests.cs;../LocalNetworkSelection.cs;../LocalNetworkSelectionSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../SatelliteProvisioning.cs;../SatelliteProvisioningSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../SatelliteBle.cs;../SatelliteBleSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../SatelliteJoin.cs" Link="Shared/SatelliteJoin.cs" />

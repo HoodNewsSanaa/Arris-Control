@@ -61,6 +61,7 @@ public sealed partial class MainActivity
         var target = address?.Text?.Trim() ?? "";
         if (!CfwProtocol.ValidAddress(target))
             throw new RouterException("Enter the router's private IPv4 address (for example 192.168.7.1) to use the CFW Web GUI.");
+        AndroidNetwork.UseLocal(target);
         cfw?.Dispose(); cfw = null;
         status.Text = $"Checking the CFW Web GUI at {target}:{CfwDefaultPort}.";
         var candidate = new CfwClient(target, CfwDefaultPort);

@@ -486,7 +486,7 @@ public sealed partial class MainActivity : Activity
                 var connect=Action(saved,SavedRouterCaption(record),()=>Connect(record,AddressOverride()),Tone.Primary);
                 Action(saved,"Name this router / network",()=>NameSavedRouter(record,()=>connect.Text=SavedRouterCaption(record)));
             }
-            var automatic=new CheckBox(this){Text="Automatically connect to saved routers on this Wi-Fi",Checked=prefs.GetBoolean("autoSavedRouters",true)};
+            var automatic=new CheckBox(this){Text="Automatically connect to saved routers on this local network",Checked=prefs.GetBoolean("autoSavedRouters",true)};
             automatic.SetTextColor(Palette.Text);
             automatic.CheckedChange+=(_,e)=>prefs.Edit()!.PutBoolean("autoSavedRouters",e.IsChecked)!.Apply();
             saved.AddView(automatic);
@@ -494,20 +494,20 @@ public sealed partial class MainActivity : Activity
         var pendingSetups = OfflineSetupStore.Find();
         if (pendingSetups.Count > 0)
         {
-            var pending = Card("Pending offline setup", "Join the router's Wi-Fi, then verify the proposed login locally. No ARRIS sign-in needed.");
+            var pending = Card("Pending offline setup", "Join the router's Wi-Fi or connect by Ethernet/LAN, then verify the proposed login locally. No ARRIS sign-in needed.");
             foreach (var entry in pendingSetups.DistinctBy(x => x.Draft.Device.Serial))
                 Action(pending, "Verify local login\n" + entry.Draft.Device.Serial, () => { ShowOfflineVerification(entry.Path, entry.Draft); return Task.CompletedTask; }, Tone.Primary);
         }
-        var local = Card("Set up and manage locally", "Bluetooth for first-time setup; local Wi-Fi for settings and mesh information. No ARRIS account required.");
+        var local = Card("Set up and manage locally", "Bluetooth for first-time setup; local Wi-Fi or Ethernet/LAN for settings and mesh information. No ARRIS account required.");
         Action(local, "Set up a router over Bluetooth", BleScanAndPick, Tone.Primary);
         address = Input(local, "Local router address", lastAddress);
         address.TextChanged += (_, _) => { addressEdited = true; interactionVersion++; };
-        Action(local, "Find ARRIS routers on this Wi-Fi", ScanRouters);
+        Action(local, "Find ARRIS routers on this network", ScanRouters);
         Action(local, "Use an existing local admin login", EnterLocalLogin);
         Action(local, "Connect to CFW Web GUI (port 8080)", EnterCfwLogin);
         Action(local, "WOBA · connect and manage", () => { ShowWobaStart(); return Task.CompletedTask; });
         Action(local, "Bluetooth setup and node diagnostics", SetupDiagnostics);
-        local.AddView(Label("Full network scans start only when you tap Find. Saved routers can reconnect automatically using their verified keys. Bluetooth tools are available without joining the router's Wi-Fi.", 13, color: Palette.Muted));
+        local.AddView(Label("Full network scans start only when you tap Find. Saved routers reconnect automatically on matching Wi-Fi or Ethernet/LAN networks using their verified keys. Bluetooth tools work without joining the router's Wi-Fi.", 13, color: Palette.Muted));
         local.AddView(Label("Offline factory setup and complete node pairing still need physical-router validation. A fresh unit may expose only Bluetooth.", 12));
         var cloudOptions = Card("Optional account access", "Only use this if you choose to acquire a credential through ARRIS. Local setup above does not contact ARRIS.");
         var account = Column(); account.Visibility = ViewStates.Gone; cloudOptions.AddView(account);
@@ -556,23 +556,43 @@ public sealed partial class MainActivity : Activity
             if (!await done.Task) return;
             if (string.IsNullOrEmpty(user.Text) || string.IsNullOrEmpty(pass.Text)) throw new RouterException("Enter the local management username and password.");
             var credential = new RouterCredential(user.Text.Trim(), pass.Text); pass.Text = "";
-            var target=address.Text!.Trim(); AndroidNetwork.UseLocal(); CheckScanNetwork(); status.Text="Verifying the local login and reading router identity…";
+            var target=address.Text!.Trim(); AndroidNetwork.UseLocal(target); CheckScanNetwork(); status.Text="Verifying the local login and reading router identity…";
             var record=await LocalAdminAccess.LoginAndSaveAsync(target,credential,lifetime.Token,scannedPins.GetValueOrDefault(target));
             await Connect(record); acquired=null;
     }
+    async Task<List<RouterApiEndpoint>> DiscoverLocalLinksAsync()
+    {
+        var links = AndroidNetwork.LocalLinks()
+            .Where(l => l.Snapshot.HasPrivateIPv4 && l.Candidates.Length > 0).ToList();
+        // Throws the precise no-network or link-local-only (unconfigured extender LAN) diagnostic.
+        if (links.Count == 0) { AndroidNetwork.UseLocal(); return []; }
+        var setKey = AndroidNetwork.NetworkSetKey();
+        var found = new Dictionary<string, RouterApiEndpoint>(StringComparer.Ordinal);
+        var total = links.Sum(l => l.Candidates.Length);
+        var completed = 0;
+        foreach (var link in links)
+        {
+            AndroidNetwork.UseNetwork(link.Key);
+            CheckScanNetwork();
+            var before = completed;
+            var progress = new Progress<ScanProgress>(p => status.Text =
+                $"Checking ARRIS APIs on {link.Transport} ({link.Snapshot.PrimaryAddress}): {before + p.Checked}/{total} addresses…");
+            var results = await RouterDiscovery.DiscoverApisAsync(link.Candidates, progress, lifetime.Token);
+            if (setKey != AndroidNetwork.NetworkSetKey())
+                throw new RouterException("The local network changed during discovery. Tap Find again on the current network.");
+            foreach (var result in results) found.TryAdd(result.Address, result);
+            completed += link.Candidates.Length;
+        }
+        return found.Values.OrderBy(r => r.Address, StringComparer.Ordinal).ToList();
+    }
     async Task ScanRouters()
     {
-        AndroidNetwork.UseLocal();
-        CheckScanNetwork();
-        var scanNetwork=AndroidNetwork.ConnectionKey;
         status.Text = "Scanning your local network…";
-        var candidates = AndroidNetwork.Candidates().Distinct().Take(1024).ToArray();
-        var progress = new Progress<ScanProgress>(p => status.Text = $"Checking ARRIS APIs: {p.Checked}/{p.Total} addresses…");
-        var results = await RouterDiscovery.DiscoverApisAsync(candidates, progress, lifetime.Token);
-        if(scanNetwork!=AndroidNetwork.ConnectionKey)throw new RouterException("Wi-Fi changed during discovery. Tap Find on the current network.");
+        var results = await DiscoverLocalLinksAsync();
+        CheckScanNetwork();
         if (results.Count == 0)
         {
-            await Message("No ARRIS API found", "No matching ARRIS HTTPS API responded on this connected subnet. Check the Wi-Fi connection, client isolation, and the unit's power/cabling. The scan sends no credentials.");
+            await Message("No ARRIS API found", "No matching ARRIS HTTPS API responded on the connected Wi-Fi or Ethernet/LAN subnets. Check the local connection, client isolation, and the unit's power/cabling. The scan sends no credentials.");
             return;
         }
         scannedPins.Clear();
@@ -1019,17 +1039,17 @@ public sealed partial class MainActivity : Activity
         Shell("Verify offline setup"); backAction = BackToStart;
         var info = Card("Pending local login", draft.Device.ToString(), chipText: "Unverified", chipColor: Palette.Warning);
         info.AddView(Label(draft.Source=="WOBA"
-            ? "Verify the proposed WOBA admin credential on the same local network. Wi-Fi settings were not changed. The recorded certificate key is required. No ARRIS connection is used."
-            : "Join “" + draft.Ssid + "” or connect to this router over Ethernet. Mobile data can be off. This page uses only the local API and needs no SURFboard reference or ARRIS account.", 14));
+            ? "Verify the proposed WOBA admin credential on the same local Wi-Fi or Ethernet network. Wi-Fi settings were not changed. The recorded certificate key is required. No ARRIS connection is used."
+            : "Join “" + draft.Ssid + "” or connect to this router over Ethernet/LAN. Mobile data can be off. This page uses only the local API and needs no SURFboard reference or ARRIS account.", 14));
         Action(info, "Open Wi-Fi settings", () => { StartActivity(new Intent(Android.Provider.Settings.ActionWifiSettings)); return Task.CompletedTask; }, Tone.Primary);
         var verify = Card("Find and verify the router");
         address = Input(verify, "Private IPv4 address", draft.Source=="WOBA"?draft.Address:"192.168.7.1");
-        Action(verify, "Find this router on Wi-Fi and verify", async () =>
+        Action(verify, "Find this router on the local network and verify", async () =>
         {
-            AndroidNetwork.UseLocal(); status.Text = "Looking for the pending router on this local network…";
-            var found = await RouterDiscovery.DiscoverApisAsync(AndroidNetwork.Candidates().Distinct().Take(1024).ToArray(), null, lifetime.Token);
+            status.Text = "Looking for the pending router on this local network…";
+            var found = await DiscoverLocalLinksAsync();
             var matches = found.Where(x => x.Mac == draft.Device.Mac).ToArray();
-            if (matches.Length != 1) throw new RouterException(matches.Length == 0 ? "The pending router did not answer. Check its Wi-Fi or enter its address." : "Multiple devices used this identity. Inspect the network before attempting login.");
+            if (matches.Length != 1) throw new RouterException(matches.Length == 0 ? "The pending router did not answer. Check its Wi-Fi/Ethernet connection or enter its address." : "Multiple devices used this identity. Inspect the network before attempting login.");
             await VerifyOfflineDraft(pendingPath, draft, matches[0].Address, matches[0].Pin);
         }, Tone.Primary);
         Action(verify, "Verify at entered address", () => VerifyOfflineDraft(pendingPath, draft, address.Text?.Trim() ?? "", null));
@@ -1038,7 +1058,7 @@ public sealed partial class MainActivity : Activity
 
     async Task VerifyOfflineDraft(string path, OfflineSetupDraft draft, string target, string? pin)
     {
-        status.Text = "Checking the proposed local login…"; AndroidNetwork.UseLocal();
+        status.Text = "Checking the proposed local login…"; AndroidNetwork.UseLocal(target);
         var expectedPin=draft.Source=="WOBA"?draft.Credential.CertificatePin:pin;
         if(draft.Source=="WOBA" && !CertificatePin.IsValid(expectedPin))throw new RouterException("The pending WOBA credential has no valid certificate pin. No login was sent.");
         if(draft.Source=="WOBA" && pin is not null && pin!=expectedPin)throw new RouterException("The discovered key differs from the pending WOBA credential. No login was sent.");
@@ -1095,22 +1115,20 @@ public sealed partial class MainActivity : Activity
             if (index < 0) { ShowDevices(); return; }
             device = devices[index];
         }
-        try { AndroidNetwork.UseLocal(); }
-        catch (RouterException)
+        List<RouterApiEndpoint> found;
+        try { found = await DiscoverLocalLinksAsync(); }
+        catch (RouterException ex)
         {
             ShowDevices();
-            status.Text = "Signed in. Join your router's Wi-Fi, then tap Find my router automatically.";
+            status.Text = "Signed in. " + ex.Message;
             return;
         }
-        var candidates = AndroidNetwork.Candidates().Distinct().Take(1024).ToArray();
-        var progress = new Progress<ScanProgress>(p => status.Text = $"Looking for your router on this Wi-Fi: {p.Checked}/{p.Total}…");
-        var found = await RouterDiscovery.DiscoverApisAsync(candidates, progress, lifetime.Token);
         var match = found.Where(e => string.Equals(e.Mac, device.Mac, StringComparison.OrdinalIgnoreCase)).ToList();
         if (match.Count != 1)
         {
             ShowDevices();
             status.Text = match.Count == 0
-                ? "Signed in, but your router didn't answer on this Wi-Fi. Check you're on its network, or enter its address below and tap it."
+                ? "Signed in, but your router didn't answer on this local network. Check Wi-Fi or Ethernet/LAN, or enter its address below and tap it."
                 : "More than one device answered with your router's identity. Enter its address below and tap it.";
             return;
         }
@@ -1123,7 +1141,7 @@ public sealed partial class MainActivity : Activity
     {
         var previousAddress = address?.Text ?? "192.168.7.1";
         Shell("Finish setup"); backAction = BackToStart;
-        var auto = Card("Find your router", "Make sure this phone is on your router's Wi-Fi.", chipText: "Signed in", chipColor: Palette.Success);
+        var auto = Card("Find your router", "Connect this phone to your router's Wi-Fi or Ethernet/LAN network.", chipText: "Signed in", chipColor: Palette.Success);
         Action(auto, "Find my router automatically", FinishSetupAsync, Tone.Primary);
         var manual = Card("Or enter its address", "Then tap the router. The app checks its certificate, serial and routing mode before saving.");
         address = Input(manual, "Router IPv4 address", previousAddress);
@@ -1133,8 +1151,9 @@ public sealed partial class MainActivity : Activity
     }
     async Task Verify(CloudDevice device)
     {
-        status.Text = "Verifying the selected router locally…"; AndroidNetwork.UseLocal();
+        status.Text = "Verifying the selected router locally…";
         var target = address.Text!.Trim();
+        AndroidNetwork.UseLocal(target);
         var record = await CloudAcquisition.VerifyAndSaveAsync(acquired!, device, target, lifetime.Token, scannedPins.GetValueOrDefault(target));
         await Connect(record); acquired = null;
     }
@@ -1148,6 +1167,7 @@ public sealed partial class MainActivity : Activity
             if (!CredentialStore.IsPrivate(addressOverride)) throw new RouterException("Enter a private IPv4 address or use Scan for ARRIS routers.");
             record = record with { Address = addressOverride };
         }
+        AndroidNetwork.UseLocal(record.Address);
         status.Text = "Connecting to " + SavedRouterName(record) + " ("+record.Address+")…"; client?.Dispose(); client = new(record);
         client.Progress = message => RunOnUiThread(() => { if (!IsDestroyed) status.Text = message; });
         await Task.Run(() => client.ConnectAsync(lifetime.Token,savedAddressOnly:automatic), lifetime.Token); dirty = false;
@@ -1253,7 +1273,7 @@ public sealed partial class MainActivity : Activity
         if (failed.Length > 0) content.AddView(Label("Unavailable reads\n" + string.Join("\n", failed), 12));
         status.Text = client!.IsConnected
             ? $"{snapshot.Reads.Count(r => r.Readable)}/{snapshot.Reads.Count} queries read · {snapshot.Time:HH:mm:ss}."
-            : "Connection lost. Remaining queries were stopped. Stay on the router's Wi-Fi and tap Refresh to reconnect.";
+            : "Connection lost. Remaining queries were stopped. Stay on the router's Wi-Fi or Ethernet/LAN network and tap Refresh to reconnect.";
     }
     void ShowDiagnostics(Snapshot snapshot)
     {

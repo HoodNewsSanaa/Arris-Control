@@ -1,6 +1,23 @@
 # Pairing a satellite node to the main node (offline)
 
-## Direct Bluetooth pairing (Android 0.5.10)
+## Direct Bluetooth pairing (Android 0.5.11)
+
+Android 0.5.11 adds a read-only controller backhaul radio preflight, Ethernet/LAN-aware
+connection handling and post-pair power-cycle guidance to this flow. It reads `WIFI_BH_ALL`,
+shows the hidden backhaul's 5 GHz channel, supported widths and auto-channel state in Step 2
+and **Advanced & recovery**, and warns in Step 2 and the pairing confirmation when automatic
+channel selection, a DFS channel, 160 MHz mode or missing radio fields could make a legacy W31
+satellite deauthenticate. The reference safe configuration is manual channel 149,
+`20/40/80 MHz`, auto-channel off. The check never writes the radio and does not change the
+pairing writes, readiness handshake or post-join completion below.
+
+Connection detection now supports a phone or tablet on Wi-Fi or Ethernet/USB-C LAN (including
+local-only networks without validated Internet) and selects the interface whose subnet matches
+the controller address. A link-local-only extender LAN port (169.254.x.x) is diagnosed with the
+Bluetooth-pairing alternative instead of a generic scan failure. Step 3 also explains the live
+2018-W31 recovery observed while pairing the second unit: after the satellite authenticates but
+does not bridge, power-cycle it once (unplug about 10 seconds) and use **Check controller mesh
+again**. The saved EXTENDER role and backhaul persist, and no Bluetooth write is resent.
 
 Android 0.5.4 added the official app's Bluetooth path for adding a satellite. Android
 0.5.10 aligns it with a source review of SURFBoard Central 4.3.5 (`PairRouterSuccess*`,
@@ -131,6 +148,17 @@ EXTENDER and joined the controller (present at 192.168.7.180 with the front-haul
 replicated), which motivated the lost-commit verification and identity-less new-node check
 above. The satellite LED remained in the pairing pattern until onboarding completion; that
 is explained and addressed by the separate finish step.
+
+The second (2018) W31 pairing on 2026-12-23/24 added three lessons now reflected in the app:
+the 2018 firmware (`AXR.0155.181011.22`) authenticated to the controller backhaul and was
+deauthenticated by the controller about 27–41 seconds later when automatic channel selection
+moved the backhaul into DFS; a laptop had to be plugged into the new W31's LAN port for
+diagnosis and received only a link-local IPv6 address because the extender was not bridging yet;
+and after the backhaul commit the satellite still needed one power-cycle before extender
+networking/DHCP came up. The controller was pinned to manual channel 149 / 80 MHz (non-DFS),
+and both satellites associated. Android 0.5.11 adds the read-only backhaul radio preflight,
+Ethernet/LAN-aware connection selection and link-local LAN diagnosis, plus the Step 3
+power-cycle recovery guidance without resending Bluetooth writes.
 
 ---
 

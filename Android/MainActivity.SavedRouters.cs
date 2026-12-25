@@ -49,25 +49,33 @@ public sealed partial class MainActivity
             {
                 if(Intent?.GetBooleanExtra("offlineSelfTest",false)==true || Intent?.GetBooleanExtra("updaterSelfTest",false)==true ||
                     Intent?.GetBooleanExtra("updateRetentionSelfTest",false)==true)return;
-                var key=AndroidNetwork.ConnectionKey;
+                var key=AndroidNetwork.NetworkSetKey();
                 if(key.Length==0)matchedNetwork="";
                 else if(key!=matchedNetwork && !busy && !dirty && ble is null &&
                     GetSharedPreferences("connection",Android.Content.FileCreationMode.Private)!.GetBoolean("autoSavedRouters",true))
                 {
                     var version=interactionVersion;
                     var records=CredentialStore.Find();
-                    var candidates=records.Select(r=>r.Address).Concat(AndroidNetwork.Gateways())
-                        .Where(AndroidNetwork.IsOnLocalSubnet).Distinct().Take(32).ToArray();
-                    if(records.Count>0 && candidates.Length>0)
+                    if(records.Count>0)
                     {
                         AndroidNetwork.UseLocal();
-                        // Probe only known addresses and gateways. Never run a subnet scan in the background.
-                        var endpoints=await RouterDiscovery.DiscoverApisAsync(candidates,null,token);
+                        // Probe only known addresses and each local link's gateways. Never scan
+                        // full subnets in the background; Wi-Fi and USB-C Ethernet are both checked.
+                        var endpoints=new Dictionary<string,RouterApiEndpoint>(StringComparer.Ordinal);
+                        foreach(var link in AndroidNetwork.LocalLinks().Where(l=>l.Snapshot.HasPrivateIPv4))
+                        {
+                            AndroidNetwork.UseNetwork(link.Key);
+                            var candidates=records.Select(r=>r.Address).Concat(link.Snapshot.Gateways)
+                                .Where(AndroidNetwork.IsOnLocalSubnet).Distinct().Take(32).ToArray();
+                            if(candidates.Length==0)continue;
+                            foreach(var endpoint in await RouterDiscovery.DiscoverApisAsync(candidates,null,token))
+                                endpoints.TryAdd(endpoint.Address,endpoint);
+                        }
                         if(token.IsCancellationRequested)return;
-                        if(key!=AndroidNetwork.ConnectionKey || version!=interactionVersion || busy || dirty || ble is not null ||
+                        if(key!=AndroidNetwork.NetworkSetKey() || version!=interactionVersion || busy || dirty || ble is not null ||
                             !GetSharedPreferences("connection",Android.Content.FileCreationMode.Private)!.GetBoolean("autoSavedRouters",true))
                         {await Task.Delay(3000,token);continue;}
-                        var matches=LocalAdminAccess.MatchSaved(records,endpoints);
+                        var matches=LocalAdminAccess.MatchSaved(records,endpoints.Values.ToList());
                         var last=GetSharedPreferences("connection",Android.Content.FileCreationMode.Private)!.GetString("serial","");
                         var preferred=matches.Where(m=>m.Record.Serial==last).ToList();
                         if(preferred.Count==1)matches=preferred;
@@ -88,7 +96,7 @@ public sealed partial class MainActivity
         catch(Exception ex) when(ex is RouterException or System.IO.IOException or System.Net.Http.HttpRequestException)
         {
             // A background check must never prevent manual login or Bluetooth setup.
-            // The next Wi-Fi change/resume may try again; no password guessing or write retries.
+            // The next network change/resume may try again; no password guessing or write retries.
         }
     }
 }

@@ -7,77 +7,142 @@ namespace ArrisControl;
 internal static class AndroidNetwork
 {
     static ConnectivityManager Manager => (ConnectivityManager)Android.App.Application.Context.GetSystemService(Context.ConnectivityService)!;
-    static Network? LocalNetwork => Manager.GetAllNetworks().FirstOrDefault(n =>
-        Manager.GetNetworkCapabilities(n) is { } c && (c.HasTransport(TransportType.Wifi) || c.HasTransport(TransportType.Ethernet)));
-    public static bool HasLocalNetwork => LocalNetwork is not null;
-    public static string ConnectionKey => LocalNetwork is { } network
-        ? network+"|"+string.Join(",",Manager.GetLinkProperties(network)?.LinkAddresses?.Select(a=>a.ToString())??[])
-        : "";
-    public static IEnumerable<string> Gateways() => LocalNetwork is { } network
-        ? (Manager.GetLinkProperties(network)?.Routes??[]).Select(r=>r.Gateway?.HostAddress??"").Where(CredentialStore.IsPrivate)
-        : [];
-    public static bool IsOnLocalSubnet(string address)
+    static string activeKey = "";
+
+    internal sealed record LocalLink(Network Network, LocalNetworkSnapshot Snapshot, string[] Candidates)
     {
-        if(!CredentialStore.IsPrivate(address)||LocalNetwork is not { } network)return false;
-        var target=IPAddress.Parse(address).GetAddressBytes();
-        foreach(var a in Manager.GetLinkProperties(network)?.LinkAddresses??[])
+        public string Key => Snapshot.Key;
+        public string Transport => Snapshot.Transport;
+    }
+
+    static List<LocalLink> BuildLinks()
+    {
+        var links = new List<LocalLink>();
+        foreach (var network in Manager.GetAllNetworks())
         {
-            if(!IPAddress.TryParse(a.Address?.HostAddress,out var local)||local.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork||
-                local.Equals(IPAddress.Parse(address))||a.PrefixLength is <1 or >30)continue;
-            var bytes=local.GetAddressBytes();
-            if(Enumerable.Range(0,a.PrefixLength).All(i=>(bytes[i/8]&(128>>(i%8)))==(target[i/8]&(128>>(i%8)))))return true;
+            var caps = Manager.GetNetworkCapabilities(network);
+            if (caps is null) continue;
+            var transport = caps.HasTransport(TransportType.Ethernet) ? "Ethernet"
+                : caps.HasTransport(TransportType.Wifi) ? "Wi-Fi" : "";
+            if (transport.Length == 0) continue;
+            var props = Manager.GetLinkProperties(network);
+            if (props is null) continue;
+            var addresses = new List<LocalIPv4>();
+            foreach (var address in props.LinkAddresses ?? [])
+            {
+                var host = address.Address?.HostAddress;
+                if (host is null || !IPAddress.TryParse(host, out var ip) ||
+                    ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork ||
+                    address.PrefixLength is < 0 or > 32) continue;
+                addresses.Add(new LocalIPv4(host, address.PrefixLength));
+            }
+            var gateways = (props.Routes ?? [])
+                .Select(route => route.Gateway?.HostAddress)
+                .Where(gateway => gateway is not null && CredentialStore.IsPrivate(gateway))
+                .Select(gateway => gateway!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // Keep link-local-only or IPv4-less Ethernet/Wi-Fi networks too, so LAN diagnostics
+            // can explain that an unconfigured extender LAN port has no router IPv4 address.
+            var key = transport + "|" + network + "|" + string.Join(",", addresses.Select(a => a.Text)) + "|" + string.Join(",", gateways);
+            var snapshot = new LocalNetworkSnapshot(key, transport, caps.HasCapability(NetCapability.Validated), addresses, gateways);
+            links.Add(new LocalLink(network, snapshot, snapshot.Candidates().Take(1024).ToArray()));
         }
-        return false;
+        return links;
     }
-    public static void UseLocal()
+
+    internal static IReadOnlyList<LocalLink> LocalLinks() => BuildLinks();
+
+    /// <summary>Changes whenever any Wi-Fi/Ethernet address, transport or network identity changes.</summary>
+    public static string NetworkSetKey() => string.Join("||", BuildLinks().Select(l => l.Key).OrderBy(k => k, StringComparer.Ordinal));
+
+    public static string ConnectionKey
     {
-        var network = LocalNetwork;
-        if (network is null || !Manager.BindProcessToNetwork(network))
-            throw new RouterException("Connect this phone to the Arris Wi-Fi or its local Ethernet network first. If Android says there is no Internet, choose to stay connected. The app cannot repair Wi-Fi authentication or DHCP failures.");
+        get
+        {
+            var links = BuildLinks();
+            if (links.Count == 0) return "";
+            if (activeKey.Length > 0 && links.Any(l => l.Key == activeKey)) return activeKey;
+            var picked = LocalNetworkSelection.Pick(links.Select(l => l.Snapshot), null);
+            return picked?.Key ?? "";
+        }
     }
-    public static void UseInternet() => Manager.BindProcessToNetwork(null);
+
+    static LocalLink? Selected(List<LocalLink> links)
+    {
+        if (links.Count == 0) return null;
+        if (activeKey.Length > 0)
+        {
+            var active = links.FirstOrDefault(l => l.Key == activeKey);
+            if (active is not null) return active;
+        }
+        var picked = LocalNetworkSelection.Pick(links.Select(l => l.Snapshot), null);
+        return picked is null ? null : links.First(l => l.Key == picked.Key);
+    }
+
+    public static IEnumerable<string> Gateways() => Selected(BuildLinks())?.Snapshot.Gateways ?? [];
+
+    public static bool IsOnLocalSubnet(string address) => Selected(BuildLinks())?.Snapshot.OnSubnet(address) ?? false;
+
+    /// <summary>
+    /// Binds the process to the local Wi-Fi/Ethernet network that should reach the target router
+    /// address. Without a target, the best usable local network (validated/default first) is used.
+    /// </summary>
+    public static void UseLocal(string? targetAddress = null)
+    {
+        var links = BuildLinks();
+        if (links.Count == 0)
+            throw new RouterException("Connect this phone to the Arris Wi-Fi or a local Ethernet/LAN network first. If Android says there is no Internet, choose to stay connected. The app cannot repair Wi-Fi authentication or DHCP failures.");
+        var picked = LocalNetworkSelection.Pick(links.Select(l => l.Snapshot), targetAddress);
+        if (picked is null) throw new RouterException("No local Wi-Fi/Ethernet network is available.");
+        if (!picked.HasPrivateIPv4)
+            throw new RouterException(picked.HasLinkLocalIPv4
+                ? LocalNetworkSelection.LinkLocalOnlyMessage
+                : "The connected local network has no IPv4 address. Check Wi-Fi/Ethernet DHCP or connect to the Arris Wi-Fi.");
+        Bind(links.First(l => l.Key == picked.Key));
+    }
+
+    public static void UseNetwork(string key)
+    {
+        var link = BuildLinks().FirstOrDefault(l => l.Key == key)
+            ?? throw new RouterException("The local network changed. Reconnect to the router's Wi-Fi or Ethernet network and try again.");
+        if (!link.Snapshot.HasPrivateIPv4)
+            throw new RouterException(link.Snapshot.HasLinkLocalIPv4 ? LocalNetworkSelection.LinkLocalOnlyMessage
+                : "The selected local network has no IPv4 address.");
+        Bind(link);
+    }
+
+    static void Bind(LocalLink link)
+    {
+        if (!Manager.BindProcessToNetwork(link.Network))
+            throw new RouterException("Android could not bind local requests to the " + link.Transport + " network. Reconnect it and try again.");
+        activeKey = link.Key;
+    }
+
+    public static void UseInternet()
+    {
+        activeKey = "";
+        Manager.BindProcessToNetwork(null);
+    }
+
     public static IPAddress AddressForRouter(IPAddress router)
     {
-        UseLocal();
-        var target = router.GetAddressBytes();
-        foreach (var a in Manager.GetLinkProperties(LocalNetwork!)?.LinkAddresses ?? [])
-        {
-            if (!IPAddress.TryParse(a.Address?.HostAddress, out var local) || !CredentialStore.IsPrivate(local.ToString()) ||
-                local.Equals(router) || a.PrefixLength is < 1 or > 30) continue;
-            var b = local.GetAddressBytes();
-            if (Enumerable.Range(0, a.PrefixLength).All(i => (b[i/8] & (128 >> (i%8))) == (target[i/8] & (128 >> (i%8)))))
-                return local;
-        }
+        var target = router.ToString();
+        UseLocal(target);
+        var selected = Selected(BuildLinks()) ?? throw new RouterException("The phone needs an IPv4 address on the selected router's local network.");
+        var local = selected.Snapshot.Addresses.FirstOrDefault(a => a.IsPrivate && a.IsOnSubnet(target))?.Address;
+        if (local is not null) return IPAddress.Parse(local);
         throw new RouterException("The phone needs an IPv4 address on the selected router's local network.");
     }
+
     public static string Status()
     {
-        var network = LocalNetwork;
-        if (network is null) return "Join your Arris Wi-Fi to use local control.";
-        var caps = Manager.GetNetworkCapabilities(network);
-        var addresses = Manager.GetLinkProperties(network)?.LinkAddresses?.Select(a => a.Address?.HostAddress).Where(a => a is not null && CredentialStore.IsPrivate(a)) ?? [];
-        return "WI-FI / " + string.Join(", ", addresses) + "\n" +
-            (caps?.HasCapability(NetCapability.Validated) == true ? "Internet available · local control ready" : "No validated Internet · local control available");
+        var links = BuildLinks();
+        var active = Selected(links)?.Key ?? activeKey;
+        return LocalNetworkSelection.Describe(links.Select(l => l.Snapshot).ToList(), active);
     }
+
     public static IEnumerable<string> Candidates()
     {
-        var network = LocalNetwork;
-        if (network is null) yield break;
-        var props = Manager.GetLinkProperties(network);
-        foreach (var route in props?.Routes ?? [])
-        {
-            var gateway = route.Gateway?.HostAddress;
-            if (gateway is not null && CredentialStore.IsPrivate(gateway)) yield return gateway;
-        }
-        foreach (var address in props?.LinkAddresses ?? [])
-        {
-            var host = address.Address?.HostAddress;
-            if (host is null || !CredentialStore.IsPrivate(host)) continue;
-            var prefix = address.PrefixLength;
-            if (prefix < 0 || prefix > 32) continue;
-            var mask = prefix == 0 ? 0u : uint.MaxValue << (32 - prefix);
-            var text = new IPAddress(new byte[] {(byte)(mask >> 24), (byte)(mask >> 16), (byte)(mask >> 8), (byte)mask}).ToString();
-            foreach (var candidate in RouterDiscovery.SubnetCandidates(host, text)) yield return candidate;
-        }
+        var selected = Selected(BuildLinks());
+        foreach (var candidate in selected?.Candidates ?? []) yield return candidate;
     }
 }

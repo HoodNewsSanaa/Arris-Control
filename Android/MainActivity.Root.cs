@@ -130,6 +130,7 @@ public sealed partial class MainActivity
                     status.Text = "Rooting " + node.Name + "…";
                     try
                     {
+                        AndroidNetwork.UseLocal(nodeRecord.Address);
                         using var nodeClient = new RouterClient(nodeRecord);
                         await Task.Run(() => nodeClient.SendRootPayloadAsync(RootAccess.EnablePayload, lifetime.Token));
                         var open = await RootAccess.IsRootOpenAsync(node.Address, lifetime.Token);

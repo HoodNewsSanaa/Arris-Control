@@ -19,6 +19,7 @@ public sealed partial class MainActivity
         if (expectedPin is not null && CredentialStore.Load(record).CertificatePin != expectedPin)
             throw new RouterException("The saved local login does not match the inspected router's certificate. Nothing was changed.");
         ble?.Dispose(); ble = null;
+        AndroidNetwork.UseLocal(record.Address);
         client?.Dispose(); client = new RouterClient(record);
         client.Progress = message => RunOnUiThread(() => { if (!IsDestroyed) status.Text = message; });
         Shell("Local onboarding status"); backAction = BackToStart;

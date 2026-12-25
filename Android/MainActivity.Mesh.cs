@@ -125,7 +125,10 @@ public sealed partial class MainActivity
                     return latest;
                 }
                 var wanNote=setup.SatelliteWan.Length>0?" Satellite: "+setup.SatelliteWan+".":"";
-                SetPairingLiveStatus(setup,"Step 3 of 4 - checking controller mesh ("+elapsed+"s). "+setup.Result.State+wanNote);
+                var recovery=elapsed>=30 && !setup.SatelliteWanUp && setup.SatelliteWan.Length>0
+                    ? " If it does not join, power-cycle the satellite once after this check."
+                    : "";
+                SetPairingLiveStatus(setup,"Step 3 of 4 - checking controller mesh ("+elapsed+"s). "+setup.Result.State+wanNote+recovery);
             }
             catch(RouterException ex) { SetPairingLiveStatus(setup,"Step 3 of 4 - waiting for controller read ("+elapsed+"s). "+ex.Message); }
             catch(System.Net.Http.HttpRequestException ex) { SetPairingLiveStatus(setup,"Step 3 of 4 - waiting for controller read ("+elapsed+"s). "+ex.Message); }
@@ -137,9 +140,10 @@ public sealed partial class MainActivity
         setup.PairingStatus=(verifyError is null
             ?"Pairing writes were acknowledged, but the controller has not reported the satellite as joined after 180 seconds."
             :"The backhaul commit was sent, but its Bluetooth acknowledgement was lost and the controller has not reported the satellite as joined after 180 seconds.")
-            +(setup.SatelliteWanUp?" The satellite reports its backhaul/WAN is UP; the controller topology may still be catching up.":"")
+            +(setup.SatelliteWanUp?" The satellite reports its backhaul/WAN is UP; the controller topology may still be catching up."
+                :" If the satellite reports WAN DOWN or the controller logs showed it authenticate and then deauthenticate, power-cycle the satellite once (unplug power about 10 seconds, then plug it back in) and wait 2-3 minutes. Its saved EXTENDER role and backhaul remain configured, and a clean boot starts its extender networking services.")
             +wanSummary
-            +" Use Check controller mesh again or Advanced & recovery below; do not resend the writes blindly."
+            +" Do not resend the Bluetooth writes blindly; use Check controller mesh again after the power-cycle or check Advanced & recovery."
             +(verifyError is null?"":" Last Bluetooth error: "+verifyError);
         status.Text=setup.PairingStatus;
         return latest;
@@ -255,6 +259,8 @@ public sealed partial class MainActivity
             : target.Model + " - " + (target.Mac.Length > 0 ? "serial unavailable - " + target.Mac : "Bluetooth identity unavailable");
         var backhaul = setup.Backhaul;
         var backhaulReady = backhaul is not null && backhaul.Name.Length > 0 && backhaul.Enabled;
+        var radioCheck = backhaul is null ? null : BackhaulRadioGuard.Assess(backhaul.Radio);
+        var radioNeedsAttention = radioCheck is not null && (radioCheck.Risky || !radioCheck.Known);
 
         // Progress summary: completed steps are green, the current step is bright, future steps are dim.
         var progress = Card("Pairing progress", "Work through the steps in order. Each step unlocks after the previous one succeeds.");
@@ -278,9 +284,9 @@ public sealed partial class MainActivity
         var step2Detail = setup.PairingInProgress ? "Sending writes over Bluetooth" : step2Done ? "Writes sent" :
             !step1Done ? "Waiting for step 1" :
             setup.PairingStatus.Length > 0 ? "Previous attempt did not finish" :
-            backhaulReady ? (backhaul!.PasswordAvailable ? "Ready - controller backhaul available" : "Needs existing backhaul password") :
+            backhaulReady ? (radioNeedsAttention ? "Check controller backhaul radio" : backhaul!.PasswordAvailable ? "Ready - controller backhaul available" : "Needs existing backhaul password") :
             "Check controller backhaul";
-        var step2Warning = step1Done && !step2Done && (setup.PairingInProgress || setup.PairingStatus.Length > 0 || !backhaulReady || setup.BackhaulError.Length > 0);
+        var step2Warning = step1Done && !step2Done && (setup.PairingInProgress || setup.PairingStatus.Length > 0 || !backhaulReady || setup.BackhaulError.Length > 0 || radioNeedsAttention);
         StepLine(2, "Pair over Bluetooth", step2Detail, step2Done, currentStep == 2, warning: step2Warning);
         StepLine(3, "Verify join on controller",
             step3Done ? "Joined and verified" : manualCompletion ? "Check Mesh manually" : setup.Verifying ? (setup.SatelliteWanUp ? "Satellite WAN UP - checking controller" : "Checking satellite and controller") : step2Done ? "Waiting for controller mesh" : "Automatic after pairing",
@@ -378,6 +384,12 @@ public sealed partial class MainActivity
             }
             else
                 step2.AddView(Label("Controller backhaul ready: " + backhaul.Name + " (stored passphrase available).", 14, color: Palette.Success));
+            if (backhaul is not null)
+            {
+                var radio = BackhaulRadioGuard.Assess(backhaul.Radio);
+                step2.AddView(Label("Controller backhaul radio: " + radio.Message, 14,
+                    color: radio.Risky || !radio.Known ? Palette.Warning : Palette.Success));
+            }
 
             if (setup.BackhaulError.Length > 0 || !backhaulReady)
                 Action(step2, "Check controller backhaul again", async () =>
@@ -439,8 +451,11 @@ public sealed partial class MainActivity
                     var writes = SatelliteBleProtocol.RoleWrites(role).Count + 8 + (admin is null ? 0 : 10);
                     var roleStep = role == SatelliteBleProtocol.RoleOb ? "1. Set role OB -> EXTENDER.\n" : "";
                     var next = role == SatelliteBleProtocol.RoleOb ? "2. " : "1. ";
+                    var freshRadio = BackhaulRadioGuard.Assess(freshBackhaul.Radio);
                     if (!await Confirm("Pair this satellite over Bluetooth?",
-                        "Target satellite: " + selectedLabel + "\nController backhaul: " + freshBackhaul.Name + " (hidden)\n\n" +
+                        "Target satellite: " + selectedLabel + "\nController backhaul: " + freshBackhaul.Name + " (hidden)\n" +
+                        "Controller backhaul radio: " + freshRadio.Message + "\n" +
+                        (freshRadio.WarningNote.Length > 0 ? freshRadio.WarningNote + "\n" : "") + "\n" +
                         roleStep + next + "Write the backhaul SSID and password in 16-character fragments, P14 -> P11; the P11 password write commits and may restart the satellite's Wi-Fi.\n" +
                         (admin is null ? "" : "Also write the optional satellite local admin username/password via SET:1/SET:2.\n") +
                         (identityless ? "Serial and WAN MAC are unavailable; verification will look for one new satellite node with an active backhaul compared with the pre-pairing mesh baseline.\n" : "") +
@@ -563,6 +578,10 @@ public sealed partial class MainActivity
                     verify.AddView(Label("Satellite Bluetooth check: " + setup.SatelliteWan + (setup.SatelliteWanUp ? " (its backhaul link is up)." : " (its backhaul link has not come up)."), 14, color: setup.SatelliteWanUp ? Palette.Success : Palette.Warning));
                 if (manualCompletion)
                     verify.AddView(Label("Serial and WAN MAC are unavailable, so automatic correlation cannot identify the new node. Check Mesh manually; Step 4 allows a guarded manual confirmation only if Mesh shows the selected EXTENDER as an active satellite.", 14, color: Palette.Warning));
+                verify.AddView(Label(setup.SatelliteWanUp
+                    ? "The satellite reports WAN UP; wait briefly and tap Check controller mesh again while the controller topology catches up. Do not resend Bluetooth pairing writes."
+                    : "If the satellite reports WAN DOWN or the controller saw it authenticate and drop, power-cycle the satellite once (unplug it about 10 seconds). Saved role and backhaul remain configured, and a clean boot starts its extender networking services. Do not resend Bluetooth writes blindly.",
+                    13, color: Palette.Muted));
                 Action(verify, "Check controller mesh again", async () =>
                 {
                     status.Text = "Step 3 of 4 - checking controller mesh.";
@@ -644,6 +663,15 @@ public sealed partial class MainActivity
         StatusRow(advancedBody, "Controller onboarding service", RouterStatus.BluetoothService(client.BluetoothServiceStatus, "Normal local login"));
         advancedBody.AddView(Label("Controller hidden backhaul", 17, true));
         advancedBody.AddView(Label("Re-publishes the controller's hidden mesh backhaul with a network name and password you choose. Replacing it stops satellites joined with the old key until they are provisioned again, and the backhaul radio restarts briefly. One write is attempted; some firmware masks the passphrase on read-back, so a satellite joining is what confirms the key.", 13, color: Palette.Muted));
+        advancedBody.AddView(Label("Backhaul radio compatibility", 15, true));
+        if (backhaul is not null)
+        {
+            var radio = BackhaulRadioGuard.Assess(backhaul.Radio);
+            advancedBody.AddView(Label(radio.Message, 14, color: radio.Risky || !radio.Known ? Palette.Warning : Palette.Success));
+            if (radio.Risky || !radio.Known)
+                advancedBody.AddView(Label("For a 2018 W31, pin Radio.1 / wl0 to manual channel 149, 80 MHz, auto-channel off before pairing. This check is read-only; the app does not change the backhaul radio here.", 13, color: Palette.Muted));
+        }
+        else advancedBody.AddView(Label("Read the controller backhaul after inspecting a satellite, or use Check controller backhaul now.", 13, color: Palette.Muted));
         var backhaulSsid = Input(advancedBody, "Backhaul network name (1-32 characters)");
         var backhaulPass = Input(advancedBody, "Backhaul password (8-63 characters)", secret: true);
         Action(advancedBody, "Set controller backhaul credentials", async () =>

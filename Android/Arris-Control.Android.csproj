@@ -9,7 +9,7 @@
     <ApplicationId>com.hoodnewssanaa.arriscontrol</ApplicationId>
     <ApplicationTitle>Arris Control</ApplicationTitle>
     <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>0.5.10</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>0.5.11</ApplicationDisplayVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
@@ -21,7 +21,7 @@
   <ItemGroup>
     <Compile Include="../Core.cs;../Woba.cs;../WobaSelfTests.cs;../MeshTopology.cs;../MeshTopologySelfTests.cs;../FirmwareLookupCapture.cs;../FirmwareLookupCaptureSelfTests.cs;../WebUiExperiment.cs;../WebUiExperimentSelfTests.cs;../OfflineSetup.cs;../OfflineSetupSelfTests.cs;../Settings.cs;../RouterDiscovery.cs;../CloudAcquisition.cs;../CloudProtocol.cs;../CognitoCrypto.cs;../AcquisitionStore.cs;../SelfTests.cs;../CloudSelfTests.cs;../DiscoverySelfTests.cs;../RootAccess.cs;../RouterClient.Root.cs;../RootAccessSelfTests.cs;../AuditFixSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../RouterStatus.cs" Link="Shared/RouterStatus.cs" />
-    <Compile Include="../SatelliteProvisioning.cs;../SatelliteProvisioningSelfTests.cs" Link="Shared/%(Filename)%(Extension)" /><Compile Include="../BackhaulCredentials.cs;../BackhaulSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../SatelliteProvisioning.cs;../SatelliteProvisioningSelfTests.cs" Link="Shared/%(Filename)%(Extension)" /><Compile Include="../BackhaulCredentials.cs;../BackhaulRadioGuard.cs;../BackhaulSelfTests.cs;../BackhaulRadioSelfTests.cs;../LocalNetworkSelection.cs;../LocalNetworkSelectionSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../SatelliteBle.cs;../SatelliteBleSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />
     <Compile Include="../SatelliteJoin.cs" Link="Shared/SatelliteJoin.cs" />
     <Compile Include="../OnboardingCompletion.cs;../OnboardingCompletionSelfTests.cs" Link="Shared/%(Filename)%(Extension)" />

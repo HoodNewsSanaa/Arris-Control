@@ -22,19 +22,23 @@ or Internet connection is needed by these local actions:
    reads the selected unit's identity/state, and opens the existing guided setup.
    It stages local admin credentials and Wi-Fi settings, sends each confirmed phase
    once, then asks you to join Wi-Fi and verify a normal authenticated local login.
-2. **Find ARRIS routers on this Wi-Fi** probes the current connected subnet without
-   credentials and lets you select a matching local management API.
+2. **Find ARRIS routers on this network** probes the connected Wi-Fi and Ethernet/LAN
+   subnets without credentials and lets you select a matching local management API.
+   Multiple active local networks are checked; targeting or connecting to a router binds
+   requests to the network whose subnet matches that router. A LAN port with only a
+   link-local IPv4 address (169.254.x.x), such as an unconfigured extender, is reported
+   explicitly instead of being mistaken for a usable router network.
 3. **Use an existing local admin login** asks only for the address, username and
    admin password. It discovers the certificate MAC, pins that key before login,
    reads the authenticated serial and routing mode, and saves the login using Android Keystore.
 4. Tap a saved router to reconnect locally, including bridge mode when its admin
-   API is reachable. Each router has a separate saved login. On startup and Wi-Fi changes,
-   a background check of saved addresses and local gateways selects the matching pinned
-   router automatically. No full subnet scan runs automatically. Disable automatic
-   matching on the connection screen if desired. Changed bridge-mode addresses may
-   need one manual Find. When several saved routers answer, the last selected router
-   is preferred; otherwise choose one under Connections.
-   The app does not equate Wi-Fi credentials with admin credentials.
+   API is reachable. Each router has a separate saved login. On startup and local
+   network changes, a background check of saved addresses and local gateways selects the
+   matching pinned router automatically across Wi-Fi and Ethernet/USB-C LAN adapters.
+   No full subnet scan runs automatically. Disable automatic matching on the connection
+   screen if desired. Changed bridge-mode addresses may need one manual scan. When
+   several saved routers answer, the last selected router is preferred; otherwise choose
+   one under Connections. The app does not equate Wi-Fi credentials with admin credentials.
 
 Under **Your routers**, use **Name this router / network** to label a saved
 connection, such as Home or Parents' house. The same saved connection can be
@@ -45,7 +49,7 @@ follows the router's identity across IP changes and refreshed credential files.
 **Clear name** restores the serial-based label. These connection names are
 separate from the physical node names in the mesh diagram.
 
-Bluetooth bring-up is separate from Wi-Fi management. Fresh routers may expose
+Bluetooth bring-up is separate from local network management. Fresh routers may expose
 only Bluetooth. **Offline factory setup is experimental and still needs spare-unit
 validation**: the app makes no ARRIS requests, but firmware independence from ARRIS
 services is not established. See [offline setup scope](../docs/offline-first-setup.md).
@@ -148,6 +152,25 @@ without writing. Check the Selected satellite card and **View Bluetooth diagnost
   unlocked manually only when Mesh already shows an active satellite and you confirm the
   selected EXTENDER is that node.
 
+### Backhaul radio compatibility
+
+Direct pairing also reads the controller backhaul radio from `WIFI_BH_ALL` and shows its
+5 GHz channel, supported widths and auto-channel state in Step 2 and **Advanced & recovery**.
+The check is read-only and uses the hidden backhaul entry (Radio.1 / `wl0`), not the main 5 GHz
+`WIFI_5G_ALL` settings. Manual channel 149 with `20/40/80 MHz` and auto-channel off is reported
+as compatible. Automatic channel selection, a DFS channel, a 160 MHz-capable radio, or missing
+fields show a warning in Step 2 and in the pairing confirmation: a 2018 W31 satellite can
+deauthenticate when the controller backhaul moves into DFS, so pin the controller backhaul to
+manual channel 149 / 80 MHz first. The app does not change that radio setting; pairing writes,
+the `ab13` readiness handshake and post-join `SETOBCOMPLETE` are unchanged.
+
+If the satellite authenticates to the controller backhaul but never joins or its WAN stays
+`DOWN`, Step 3 explains the live W31 recovery: power-cycle the satellite once (unplug about
+10 seconds). Its saved `EXTENDER` role and backhaul persist, and a clean boot starts its extender
+networking services. **Check controller mesh again** verifies the join without resending any
+Bluetooth write. This recovery also covers a satellite that stayed in a bare setup-mode link
+after the backhaul commit, even though its WPA2 authentication succeeded.
+
 ### WOBA local admin setup
 
 Android 0.4.4 labels WOBA as **Initial admin setup / recovery**. Saved normal
@@ -213,7 +236,11 @@ table for up to 180 seconds, requiring a fresh topology entry with a matching ac
 backhaul association (or, when both identity reads were unavailable, exactly one new
 node in the before/after mesh difference). If the satellite reports WAN UP but the
 controller has not listed it, the result says the controller topology may still be
-catching up. A lost or rejected `ab17` commit acknowledgement is treated as an
+catching up. If the satellite reports WAN `DOWN`, the controller saw it authenticate and
+drop, or it stays in a bare setup-mode link, Step 3 explains the live W31 recovery: power-cycle
+the satellite once (unplug ~10 seconds), then tap **Check controller mesh again**. Saved
+`EXTENDER` role and backhaul remain configured, and the clean boot starts extender networking
+(DHCP/bridge); no Bluetooth write is resent. A lost or rejected `ab17` commit acknowledgement is treated as an
 uncertain commit and verified rather than retried. After a verified join, a separate
 optional finish step can send `SETOBCOMPLETE` once to stop the pairing LED and
 Bluetooth onboarding service. The optional discovery controls use a reviewed,

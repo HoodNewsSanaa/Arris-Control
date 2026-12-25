@@ -167,6 +167,8 @@ internal static class SelfTests
         await RootAccessSelfTests.RunAsync();
         await AuditFixSelfTests.RunAsync();
         await BackhaulSelfTests.RunAsync();
+        await BackhaulRadioSelfTests.RunAsync();
+        await LocalNetworkSelectionSelfTests.RunAsync();
         await SatelliteBleSelfTests.RunAsync();
         await OnboardingCompletionSelfTests.RunAsync();
         FeatureTests();
